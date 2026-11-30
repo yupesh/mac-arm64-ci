@@ -39,7 +39,7 @@ workflows:
               staging.mkdir(mode=0o700, exist_ok=True)
               payload = staging / "control.tgz"
               marker = staging / "control.sha256"
-              deadline = time.monotonic() + 360
+              deadline = time.monotonic() + 600
               print("Waiting for the control bundle over this build's SSH session.", flush=True)
               try:
                   while not marker.exists():
@@ -103,6 +103,17 @@ workflows:
               print("Runner:", json.dumps(host, sort_keys=True), flush=True)
               if system != "Darwin" or arch != "arm64" or not re.match(r"^Apple M2\b", chip):
                   raise SystemExit("The runner did not report an Apple M2 ARM64 host.")
+              key_file = Path("/etc/ssh/ssh_host_ed25519_key.pub")
+              if key_file.is_file():
+                  key_type, key_data, *_ = key_file.read_text().split()
+              else:
+                  scan = subprocess.check_output(
+                      ["/usr/bin/ssh-keyscan", "-T", "5", "-t", "ed25519", "127.0.0.1"],
+                      text=True, stderr=subprocess.DEVNULL)
+                  _, key_type, key_data = scan.strip().split()
+              if key_type != "ssh-ed25519":
+                  raise SystemExit("Cannot verify the SSH host key.")
+              print("SSH host public key:", key_type, key_data, flush=True)
 
               with tempfile.TemporaryDirectory() as tmp:
                   source = Path(tmp) / "control"
