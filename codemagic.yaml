@@ -1,0 +1,145 @@
+workflows:
+  m2-control:
+    name: M2 control
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    environment:
+      xcode: "16.4"
+    scripts:
+      - name: Verify host and run control
+        script: |
+          #!/usr/bin/env python3
+          import gzip
+          import hashlib
+          import io
+          import json
+          import os
+          import platform
+          import re
+          import subprocess
+          import tarfile
+          import tempfile
+          import time
+          import xml.etree.ElementTree as ET
+          from pathlib import Path, PurePosixPath
+
+          os.umask(0o077)
+          output = Path(os.environ["CM_BUILD_DIR"]) / "m2-control-results"
+          output.mkdir(mode=0o700)
+          inherit = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "PYENV_ROOT", "PYENV_VERSION")
+          child_env = {key: os.environ[key] for key in inherit if key in os.environ}
+
+          def write_json(name, data):
+              (output / name).write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
+
+          def receive():
+              staging = Path.home() / "m2-control-input"
+              if staging.is_symlink():
+                  raise ValueError("input directory")
+              staging.mkdir(mode=0o700, exist_ok=True)
+              payload = staging / "control.tgz"
+              marker = staging / "control.sha256"
+              deadline = time.monotonic() + 360
+              print("Waiting for the control bundle over this build's SSH session.", flush=True)
+              try:
+                  while not marker.exists():
+                      if time.monotonic() >= deadline:
+                          raise SystemExit("Timed out waiting for the control bundle.")
+                      time.sleep(2)
+                  digest = read_file(marker, 128).decode("ascii").strip()
+                  data = read_file(payload, 64 * 1024 * 1024)
+              finally:
+                  marker.unlink(missing_ok=True)
+                  payload.unlink(missing_ok=True)
+              if not re.fullmatch("[0-9a-f]{64}", digest) or hashlib.sha256(data).hexdigest() != digest:
+                  raise SystemExit("The control bundle checksum did not match.")
+              return data
+
+          def unpack(data, directory):
+              limit = 64 * 1024 * 1024
+              with gzip.GzipFile(fileobj=io.BytesIO(data)) as compressed:
+                  content = compressed.read(limit + 1)
+              if len(content) > limit:
+                  raise ValueError("archive size")
+              with tarfile.open(fileobj=io.BytesIO(content), mode="r:") as archive:
+                  for number, member in enumerate(archive):
+                      path = PurePosixPath(member.name)
+                      if number >= 8192 or path.is_absolute() or ".." in path.parts or "\\" in member.name:
+                          raise ValueError("archive path")
+                      if not (member.isdir() or member.isfile()) or member.sparse is not None or not 0 <= member.size <= limit:
+                          raise ValueError("archive entry")
+                      if member.isfile() and (not path.parts or directory.joinpath(*path.parts).exists()):
+                          raise ValueError("duplicate archive entry")
+                      archive.extract(member, path=directory, set_attrs=False, filter="data")
+
+          def read_file(path, limit=32768):
+              if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+                  raise ValueError("invalid control output")
+              return path.read_bytes()
+
+          def safe_measurements(value):
+              if isinstance(value, list):
+                  return [safe_measurements(item) for item in value]
+              if isinstance(value, dict):
+                  data = {k: safe_measurements(v) for k, v in value.items()
+                          if re.fullmatch("[a-z][a-z0-9_]{0,47}", k)
+                          and (not isinstance(v, str) or re.fullmatch("[0-9a-f]{64}", v))}
+                  if data and isinstance(value.get("test"), str) and re.fullmatch("[a-z][a-z0-9_]{0,63}", value["test"]):
+                      data["test"] = value["test"]
+                  return data
+              if value is None or isinstance(value, (bool, int)) or (isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)):
+                  return value
+              raise ValueError("invalid measurement")
+
+          def run():
+              system = platform.system()
+              arch = platform.machine()
+              chip = ""
+              if system == "Darwin":
+                  chip = subprocess.check_output(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+                                                 env=child_env, text=True).strip()
+              host = {"os": system, "version": platform.mac_ver()[0], "architecture": arch, "chip": chip}
+              write_json("host.json", host)
+              print("Runner:", json.dumps(host, sort_keys=True), flush=True)
+              if system != "Darwin" or arch != "arm64" or not re.match(r"^Apple M2\b", chip):
+                  raise SystemExit("The runner did not report an Apple M2 ARM64 host.")
+
+              with tempfile.TemporaryDirectory() as tmp:
+                  source = Path(tmp) / "control"
+                  results = Path(tmp) / "results"
+                  source.mkdir()
+                  results.mkdir()
+                  unpack(receive(), source)
+                  if not (source / "run.sh").is_file():
+                      raise ValueError("missing entry point")
+                  process = subprocess.run(["/bin/bash", "./run.sh", str(results)], cwd=source,
+                                           env=child_env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+                  status = {"exit_code": process.returncode}
+                  write_json("status.json", status)
+                  junit = ET.fromstring(read_file(results / "junit.xml"))
+                  cases = list(junit.iter("testcase"))
+                  counts = {tag: sum(case.find(tag) is not None for case in cases)
+                            for tag in ("error", "failure", "skipped")}
+                  status.update(tests=len(cases), **counts)
+                  write_json("status.json", status)
+                  revision = read_file(results / "revision.txt", 128).decode("ascii").strip()
+                  if not re.fullmatch("[0-9a-f]{40}", revision):
+                      raise ValueError("invalid source revision")
+                  status["source_revision"] = revision
+                  write_json("status.json", status)
+                  if process.returncode or len(cases) != 3 or any(counts.values()):
+                      raise SystemExit("The control did not pass. See status.json.")
+                  receipts = safe_measurements(json.loads(read_file(results / "receipts.json")))
+                  if (not isinstance(receipts, list) or len(receipts) != len(cases)
+                          or not all(isinstance(item, dict) and item for item in receipts)):
+                      raise ValueError("missing control receipts")
+                  write_json("receipts.json", receipts)
+
+          try:
+              run()
+          except Exception as error:
+              raise SystemExit(f"Control could not complete ({type(error).__name__}).") from None
+    artifacts:
+      - m2-control-results/host.json
+      - m2-control-results/status.json
+      - m2-control-results/receipts.json
