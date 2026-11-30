@@ -42,7 +42,16 @@ jobs:
         with:
           node-version: 24
       - name: Host
-        run: uname -m; sw_vers -productVersion
+        run: |
+          uname -m
+          sw_vers -productVersion
+          chip=$(sysctl -n machdep.cpu.brand_string)
+          echo "Chip: $chip"
+          test "$(uname -m)" = arm64
+          case "$chip" in
+            "Apple M2"|"Apple M2 "* ) ;;
+            *) echo "Apple M2 family required for this QA run"; exit 1 ;;
+          esac
       - name: Build and smoke
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
