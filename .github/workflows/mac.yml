@@ -10,31 +10,81 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare-and-deliver:
+  m2-control:
     if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/codemagic-m2-nov30'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
-      - name: Unpack the private test harness
+      - name: Connect to the one-build M2
         env:
-          HARNESS: ${{ secrets.M2_CONTROL_HARNESS }}
+          SSH_CONFIG: ${{ secrets.M2_CONTROL_SSH_CONFIG }}
         shell: python3 {0}
         run: |
-          import base64, io, os, tarfile
+          import base64, json, os, re, subprocess
           from pathlib import Path
 
           os.umask(0o077)
           root = Path(os.environ["RUNNER_TEMP"]) / "m2-control"
           root.mkdir()
           try:
-              data = base64.b64decode(os.environ.pop("HARNESS"), validate=True)
+              config = json.loads(base64.b64decode(os.environ.pop("SSH_CONFIG"), validate=True))
+              host, port, user = config["host"], int(config["port"]), config["user"]
+              if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", host) or not 1 <= port <= 65535:
+                  raise ValueError("invalid host")
+              if not re.fullmatch(r"[a-zA-Z0-9_.@+-]+", user):
+                  raise ValueError("invalid SSH user")
+              identity, known_hosts = root / "identity", root / "known_hosts"
+              identity.write_text(config["identity"].rstrip() + "\n")
+              known_hosts.write_text(config["known_hosts"].rstrip() + "\n")
+              settings = root / "ssh.conf"
+              settings.write_text("\n".join([
+                  "Host m2", f"HostName {host}", f"Port {port}", f"User {user}",
+                  f'IdentityFile "{identity}"', f'UserKnownHostsFile "{known_hosts}"',
+                  "BatchMode yes", "IdentitiesOnly yes", "StrictHostKeyChecking yes",
+                  "GlobalKnownHostsFile /dev/null", "ConnectTimeout 15", "LogLevel ERROR",
+                  "ServerAliveInterval 15", "ServerAliveCountMax 2", "",
+              ]))
+              info = subprocess.check_output(
+                  ["ssh", "-T", "-F", str(settings), "m2", "uname -s; uname -m; /usr/sbin/sysctl -n machdep.cpu.brand_string"],
+                  stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=25
+              ).splitlines()
+              if len(info) != 3 or info[:2] != ["Darwin", "arm64"] or not re.fullmatch(r"Apple M2(?: [\w ()-]+)?", info[2]):
+                  raise ValueError("host did not identify as M2")
+              print("Verified ARM64 Mac:", info[2])
+          except Exception as error:
+              raise SystemExit(f"Could not verify the build machine ({type(error).__name__}).") from None
+
+      - name: Receive and verify the private test harness
+        shell: python3 {0}
+        run: |
+          import hashlib, io, os, subprocess, tarfile
+          from pathlib import Path
+
+          os.umask(0o077)
+          root = Path(os.environ["RUNNER_TEMP"]) / "m2-control"
+          expected = "e2bae60dd0a867c3c65682de7a9fceccb777fa7732b50166b30e78a62a2618aa"
+          fetch = """
+              set -eu
+              file="$HOME/m2-control-input/harness.tgz"
+              n=0
+              while [ ! -f "$file" ] && [ "$n" -lt 25 ]; do sleep 3; n=$((n+1)); done
+              test -f "$file" && test "$(wc -c < "$file")" -le 65536
+              cat "$file"
+          """
+          try:
+              data = subprocess.check_output(["ssh", "-T", "-F", str(root / "ssh.conf"), "m2", fetch],
+                                             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=95)
+              if hashlib.sha256(data).hexdigest() != expected:
+                  raise ValueError("invalid checksum")
               with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                   members = archive.getmembers()
                   if not all(member.isdir() or member.isreg() for member in members):
                       raise ValueError("unsupported archive member")
-                  archive.extractall(root, members=members, filter="data")
-          except Exception:
-              raise SystemExit("The private test harness could not be opened.") from None
+                  archive.extractall(root / "harness", members=members, filter="data")
+              subprocess.run(["ssh", "-T", "-F", str(root / "ssh.conf"), "m2", 'rm -f "$HOME/m2-control-input/harness.tgz"'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25, check=True)
+          except Exception as error:
+              raise SystemExit(f"The private test harness could not be verified ({type(error).__name__}).") from None
 
       - name: Fetch the pinned source and prepare the control bundle
         env:
@@ -43,62 +93,48 @@ jobs:
           set -eu
           umask 077
           work="$RUNNER_TEMP/m2-control"
-          bash "$work/qa-303/codemagic/actions-prepare.sh" "$work/output"
+          bash "$work/harness/qa-303/codemagic/actions-prepare.sh" "$work/output"
 
-      - name: Verify the M2 host and deliver the bundle
-        env:
-          SSH_CONFIG: ${{ secrets.M2_CONTROL_SSH_CONFIG }}
+      - name: Deliver the control and verify the M2 result
         shell: python3 {0}
         run: |
-          import base64, hashlib, json, os, re, subprocess, tempfile
+          import hashlib, json, os, subprocess
           from pathlib import Path
 
-          os.umask(0o077)
-          def deliver():
-              config = json.loads(base64.b64decode(os.environ.pop("SSH_CONFIG"), validate=True))
-              host, port, user = config["host"], int(config["port"]), config["user"]
-              if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", host) or not 1 <= port <= 65535:
-                  raise ValueError("invalid host")
-              if not re.fullmatch(r"[a-zA-Z0-9_.@+-]+", user):
-                  raise ValueError("invalid SSH user")
-              bundle = Path(os.environ["RUNNER_TEMP"]) / "m2-control/output/control.tgz"
-              digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
-              with tempfile.TemporaryDirectory() as auth:
-                  identity, known_hosts = Path(auth) / "identity", Path(auth) / "known_hosts"
-                  identity.write_text(config["identity"].rstrip() + "\n")
-                  known_hosts.write_text(config["known_hosts"].rstrip() + "\n")
-                  ssh = ["ssh", "-F", "/dev/null", "-T", "-o", "BatchMode=yes",
-                         "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
-                         "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={known_hosts}",
-                         "-o", "ConnectTimeout=15", "-p", str(port), "-i", str(identity), "-l", user, "--", host]
-                  host_info = subprocess.check_output(
-                      [*ssh, "uname -s; uname -m; /usr/sbin/sysctl -n machdep.cpu.brand_string"],
-                      stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=25
-                  ).splitlines()
-                  if len(host_info) != 3 or host_info[:2] != ["Darwin", "arm64"] or not re.fullmatch(r"Apple M2(?: [\w ()-]+)?", host_info[2]):
-                      raise ValueError("host did not identify as M2")
-                  print("Verified ARM64 Mac:", host_info[2], flush=True)
-                  # Publish the checksum only after the complete archive is in place.
-                  receive = f"""
-                      set -eu
-                      umask 077
-                      mkdir -p "$HOME/m2-control-input"
-                      cd "$HOME/m2-control-input"
-                      cat >control.tgz.part
-                      mv control.tgz.part control.tgz
-                      printf '%s\\n' '{digest}' >control.sha256.part
-                      mv control.sha256.part control.sha256
-                  """
-                  with bundle.open("rb") as payload:
-                      subprocess.run([*ssh, receive], stdin=payload, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, check=True, timeout=90)
-                  print("Delivered the control bundle to the verified M2 build.")
-
+          root = Path(os.environ["RUNNER_TEMP"]) / "m2-control"
+          ssh = ["ssh", "-T", "-F", str(root / "ssh.conf"), "m2"]
+          bundle = root / "output/control.tgz"
+          digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+          receive = f"""
+              set -eu
+              umask 077
+              cd "$HOME/m2-control-input"
+              cat >control.tgz.part
+              mv control.tgz.part control.tgz
+              printf '%s\\n' '{digest}' >control.sha256.part
+              mv control.sha256.part control.sha256
+          """
+          result = """
+              set -eu
+              cd "$HOME/m2-control-input"
+              n=0
+              while [ ! -f result.json ] && [ "$n" -lt 140 ]; do sleep 3; n=$((n+1)); done
+              test -f result.json && test "$(wc -c < result.json)" -le 4096
+              cat result.json
+          """
           try:
-              deliver()
+              with bundle.open("rb") as payload:
+                  subprocess.run([*ssh, receive], stdin=payload, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, check=True, timeout=90)
+              raw = subprocess.check_output([*ssh, result], stdin=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, timeout=450)
+              receipt = json.loads(raw)
+              if receipt != {"bundle_sha256": digest, "tests_passed": 3, "error": 0, "failure": 0, "skipped": 0}:
+                  raise ValueError("unexpected result")
+              print("All three controls passed on the verified M2.")
           except Exception as error:
-              raise SystemExit(f"Authenticated delivery failed ({type(error).__name__}).") from None
+              raise SystemExit(f"Could not confirm the M2 result ({type(error).__name__}).") from None
 
-      - name: Remove the local test bundle
+      - name: Remove temporary files
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/m2-control"

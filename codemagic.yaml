@@ -53,7 +53,7 @@ workflows:
                   payload.unlink(missing_ok=True)
               if not re.fullmatch("[0-9a-f]{64}", digest) or hashlib.sha256(data).hexdigest() != digest:
                   raise SystemExit("The control bundle checksum did not match.")
-              return data
+              return data, digest
 
           def unpack(data, directory):
               limit = 64 * 1024 * 1024
@@ -120,7 +120,8 @@ workflows:
                   results = Path(tmp) / "results"
                   source.mkdir()
                   results.mkdir()
-                  unpack(receive(), source)
+                  data, digest = receive()
+                  unpack(data, source)
                   if not (source / "run.sh").is_file():
                       raise ValueError("missing entry point")
                   process = subprocess.run(["/bin/bash", "./run.sh", str(results)], cwd=source,
@@ -145,6 +146,12 @@ workflows:
                           or not all(isinstance(item, dict) and item for item in receipts)):
                       raise ValueError("missing control receipts")
                   write_json("receipts.json", receipts)
+                  confirmation = {"bundle_sha256": digest, "tests_passed": len(cases), **counts}
+                  staging = Path.home() / "m2-control-input"
+                  marker = staging / "result.json.part"
+                  marker.write_text(json.dumps(confirmation) + "\n")
+                  marker.replace(staging / "result.json")
+                  time.sleep(5)
 
           try:
               run()
