@@ -1,78 +1,140 @@
 name: mac-arm64
 on:
   workflow_dispatch:
-    inputs:
-      ref:
-        description: branch or commit
-        required: true
-        default: dev
-      env:
-        description: M1 build environment
-        type: choice
-        options: [user]
-        default: user
-      pytest:
-        description: also run the test suite
-        type: boolean
-        default: false
-      tests:
-        description: only these pytest targets (skips build and smoke, keeps tmp dirs in logs)
-        default: ''
-      vpn:
-        description: connect the lab VPN and probe stage first
-        type: boolean
-        default: false
-      os:
-        type: choice
-        options: [macos-15, macos-26]
-        default: macos-26
+
 permissions:
   contents: read
+
 concurrency:
-  group: mac-arm64
+  group: manual-m2-control
   cancel-in-progress: false
+
 jobs:
-  mac:
-    if: github.actor == github.repository_owner
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: 60
+  m2-control:
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/codemagic-m2-dev-304'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Host
+      - name: Connect to the one-build M2
+        env:
+          SSH_CONFIG: ${{ secrets.M2_CONTROL_SSH_CONFIG }}
+        shell: python3 {0}
         run: |
-          uname -m
-          sw_vers -productVersion
-          chip=$(sysctl -n machdep.cpu.brand_string)
-          echo "Chip: $chip"
-          test "$(uname -m)" = arm64
-          case "$chip" in
-            "Apple M2"|"Apple M2 "* ) ;;
-            *) echo "Apple M2 family required for this QA run"; exit 1 ;;
-          esac
-      - name: Build and smoke
+          import base64, json, os, re, subprocess
+          from pathlib import Path
+
+          os.umask(0o077)
+          root = Path(os.environ["RUNNER_TEMP"]) / "m2-control"
+          root.mkdir()
+          try:
+              config = json.loads(base64.b64decode(os.environ.pop("SSH_CONFIG"), validate=True))
+              host, port, user = config["host"], int(config["port"]), config["user"]
+              if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", host) or not 1 <= port <= 65535:
+                  raise ValueError("invalid host")
+              if not re.fullmatch(r"[a-zA-Z0-9_.@+-]+", user):
+                  raise ValueError("invalid SSH user")
+              identity, known_hosts = root / "identity", root / "known_hosts"
+              identity.write_text(config["identity"].rstrip() + "\n")
+              known_hosts.write_text(config["known_hosts"].rstrip() + "\n")
+              settings = root / "ssh.conf"
+              settings.write_text("\n".join([
+                  "Host m2", f"HostName {host}", f"Port {port}", f"User {user}",
+                  f'IdentityFile "{identity}"', f'UserKnownHostsFile "{known_hosts}"',
+                  "BatchMode yes", "IdentitiesOnly yes", "StrictHostKeyChecking yes",
+                  "GlobalKnownHostsFile /dev/null", "ConnectTimeout 15", "LogLevel ERROR",
+                  "ServerAliveInterval 15", "ServerAliveCountMax 2", "",
+              ]))
+              info = subprocess.check_output(
+                  ["ssh", "-T", "-F", str(settings), "m2", "uname -s; uname -m; /usr/sbin/sysctl -n machdep.cpu.brand_string"],
+                  stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=25
+              ).splitlines()
+              if len(info) != 3 or info[:2] != ["Darwin", "arm64"] or not re.fullmatch(r"Apple M2(?: [\w ()-]+)?", info[2]):
+                  raise ValueError("host did not identify as M2")
+              print("Verified ARM64 Mac:", info[2])
+          except Exception as error:
+              raise SystemExit(f"Could not verify the build machine ({type(error).__name__}).") from None
+
+      - name: Receive and verify the private test harness
+        shell: python3 {0}
+        run: |
+          import hashlib, io, os, subprocess, tarfile
+          from pathlib import Path
+
+          os.umask(0o077)
+          root = Path(os.environ["RUNNER_TEMP"]) / "m2-control"
+          expected = "bb9d48214d23e25236348b62726c10c3f2d8e47a18903156426f60ca1dae48c4"
+          fetch = """
+              set -eu
+              file="$HOME/m2-control-input/harness.tgz"
+              n=0
+              while [ ! -f "$file" ] && [ "$n" -lt 25 ]; do sleep 3; n=$((n+1)); done
+              test -f "$file" && test "$(wc -c < "$file")" -le 65536
+              cat "$file"
+          """
+          try:
+              data = subprocess.check_output(["ssh", "-T", "-F", str(root / "ssh.conf"), "m2", fetch],
+                                             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=95)
+              if hashlib.sha256(data).hexdigest() != expected:
+                  raise ValueError("invalid checksum")
+              with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                  members = archive.getmembers()
+                  if not all(member.isdir() or member.isreg() for member in members):
+                      raise ValueError("unsupported archive member")
+                  archive.extractall(root / "harness", members=members, filter="data")
+              subprocess.run(["ssh", "-T", "-F", str(root / "ssh.conf"), "m2", 'rm -f "$HOME/m2-control-input/harness.tgz"'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25, check=True)
+          except Exception as error:
+              raise SystemExit(f"The private test harness could not be verified ({type(error).__name__}).") from None
+
+      - name: Fetch the pinned source and prepare the control bundle
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
-          REF: ${{ inputs.ref }}
-          M1_ENV: ${{ inputs.env }}
-          RUN_PYTEST: ${{ inputs.pytest }}
-          TESTS: ${{ inputs.tests }}
-          VPN: ${{ inputs.vpn }}
-          VPN_CONFIG: ${{ secrets.VPN_CONFIG }}
-          VPN_AUTH: ${{ secrets.VPN_AUTH }}
-        run: ./run.sh
-      - name: Encrypt logs
-        if: always()
         run: |
-          ./vpn.sh down
-          brew install -q age >/dev/null
-          tar -czf - logs | age -r "$(cat logs.recipient)" -o logs.tgz.age
-          rm -rf logs src
-      - uses: actions/upload-artifact@v4
+          set -eu
+          umask 077
+          work="$RUNNER_TEMP/m2-control"
+          bash "$work/harness/qa-303/codemagic/actions-prepare.sh" "$work/output"
+
+      - name: Deliver the control and verify the M2 result
+        shell: python3 {0}
+        run: |
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "m2-control"
+          ssh = ["ssh", "-T", "-F", str(root / "ssh.conf"), "m2"]
+          bundle = root / "output/control.tgz"
+          digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+          receive = f"""
+              set -eu
+              umask 077
+              cd "$HOME/m2-control-input"
+              cat >control.tgz.part
+              mv control.tgz.part control.tgz
+              printf '%s\\n' '{digest}' >control.sha256.part
+              mv control.sha256.part control.sha256
+          """
+          result = """
+              set -eu
+              cd "$HOME/m2-control-input"
+              n=0
+              while [ ! -f result.json ] && [ "$n" -lt 140 ]; do sleep 3; n=$((n+1)); done
+              test -f result.json && test "$(wc -c < result.json)" -le 4096
+              cat result.json
+          """
+          try:
+              with bundle.open("rb") as payload:
+                  subprocess.run([*ssh, receive], stdin=payload, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, check=True, timeout=90)
+              raw = subprocess.check_output([*ssh, result], stdin=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL, timeout=450)
+              receipt = json.loads(raw)
+              if receipt != {"bundle_sha256": digest, "tests_passed": 3, "error": 0, "failure": 0, "skipped": 0}:
+                  raise ValueError("unexpected result")
+              print("All three controls passed on the verified M2.")
+          except Exception as error:
+              raise SystemExit(f"Could not confirm the M2 result ({type(error).__name__}).") from None
+
+      - name: Remove temporary files
         if: always()
-        with:
-          name: logs-${{ github.run_id }}
-          path: logs.tgz.age
-          retention-days: 7
+        run: rm -rf -- "$RUNNER_TEMP/m2-control"
