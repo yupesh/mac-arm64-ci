@@ -6,7 +6,7 @@ on:
         description: full commit SHA of the user build
         required: true
       only:
-        description: comma-separated scenarios (fd, apfs, exfat, case)
+        description: comma-separated scenarios (fd, apfs, exfat, case, locked)
         default: fd,apfs,exfat,case
 
 permissions:

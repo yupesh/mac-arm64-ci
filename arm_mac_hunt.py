@@ -4,6 +4,7 @@
 
 fd:      Finder-like open-file limit (soft 256) on a 3000-file local project.
 exfat:   local project on an exFAT disk image, where macOS keeps xattrs in ._ files.
+locked:  agent renames a Finder-locked (uchg) file; native mv is the control.
 apfs:    the same quarantine/Finder tag/.DS_Store steps on APFS (control for exfat).
 case:    case-only rename of the project folder on case-insensitive APFS.
 QA_AUTH as in arm_stage_turn.py. Standard output is one JSON receipt.
@@ -252,6 +253,32 @@ def scenario_case(args, credentials, root):
     return session(args, credentials, root, "case", body)
 
 
+def scenario_locked(args, credentials, root):
+    work = root / "locked-proj"
+    work.mkdir()
+    (work / "contract.txt").write_text("signed\n")
+    (work / "probe.txt").write_text("probe\n")
+    subprocess.run(["/usr/bin/chflags", "uchg", str(work / "contract.txt"), str(work / "probe.txt")], check=True)
+    native = subprocess.run(["/bin/mv", str(work / "probe.txt"), str(work / "probe2.txt")],
+                            capture_output=True, text=True)
+
+    def body(client, out):
+        out["native_mv"] = {"rc": native.returncode, "stderr": native.stderr[-200:]}
+        out["before"] = listing(work)
+        out["open"] = open_project(client, work)
+        out["turn_rename"] = turn(client, "Переименуй contract.txt в contract-final.txt, ничего больше не меняй.")
+        time.sleep(10)
+        out["after_rename"] = listing(work)
+        out["state_error"] = (client.call("state").get("error"))
+        out["turn_next"] = turn(client, "Создай файл next.txt со словом ok.")
+        out["next_txt"] = wait_file(work / "next.txt")
+        out["after_next"] = listing(work)
+    try:
+        return session(args, credentials, root, "locked", body)
+    finally:
+        subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(work)], capture_output=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", type=Path)
@@ -282,6 +309,8 @@ def main():
                 evidence["apfs"] = scenario_apfs(args, credentials, root)
             if "exfat" in only:
                 evidence["exfat"] = scenario_exfat(args, credentials, root)
+            if "locked" in only:
+                evidence["locked"] = scenario_locked(args, credentials, root)
             if "case" in only:
                 evidence["case"] = scenario_case(args, credentials, root)
         evidence["status"] = "finished"
