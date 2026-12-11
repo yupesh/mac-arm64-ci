@@ -1,9 +1,9 @@
-"""Check one stage SSO and Hermes turn with a packaged M1 on an ARM runner.
+"""Check one SSO sign-in and Hermes turn with a packaged stage or user M1 on an ARM runner.
 
-With stage connectivity and native Python 3.9 or newer, run:
-    python3 arm_stage_turn.py /path/to/m1-agent /path/to/stage/m1-build.json
+With connectivity to the environment and native Python 3.9 or newer, run:
+    python3 arm_stage_turn.py /path/to/m1-agent /path/to/<env>/m1-build.json --environment <env>
 
-STAGE_AUTH supplies the stage QA account as JSON with username and password
+QA_AUTH supplies the QA account as JSON with username and password
 fields. Standard output is one JSON receipt, suitable for redirection.
 """
 
@@ -122,7 +122,7 @@ def check_sso_origin(uri):
     origin = parse.urlsplit(uri)
     require(origin.scheme == "https" and origin.hostname in {"auth.deh.deeppavlov.ai",
             "sso.deeppavlov.ai"} and origin.port in (None, 443)
-            and origin.username is None and origin.password is None, "Unexpected stage SSO origin")
+            and origin.username is None and origin.password is None, "Unexpected SSO origin")
     return origin.hostname
 
 
@@ -185,14 +185,14 @@ def authenticate(uri, credentials, process_group):
         host = check_sso_origin(target)
         if "username" in fields or "password" in fields:
             require(not submitted and host == "sso.deeppavlov.ai"
-                    and {"username", "password"} <= fields.keys(), "Stage login refused or form changed")
+                    and {"username", "password"} <= fields.keys(), "SSO login refused or form changed")
             fields.update(credentials)
             submitted = True
         response = opener.open(target, parse.urlencode(fields).encode(), timeout=30)
     else:
         response.close()
-        raise CheckFailed("Stage SSO exceeded the expected number of forms")
-    require(submitted, "Stage QA login form was not submitted")
+        raise CheckFailed("SSO exceeded the expected number of forms")
+    require(submitted, "QA login form was not submitted")
 
 
 def sign_in(client, credentials, process_group):
@@ -224,7 +224,7 @@ def run_turn(client, work, evidence):
             return None
         require(run["run_request"]["harness_profile_id"] == profile, "Turn used another harness")
         run_id = run.get("run_id", "")
-        require(re.fullmatch(r"run-[a-f0-9]{32}", run_id), "Unexpected stage run ID")
+        require(re.fullmatch(r"run-[a-f0-9]{32}", run_id), "Unexpected run ID")
         evidence["run_id"] = run_id
         return run if run.get("result") else None
 
@@ -250,21 +250,21 @@ def run_turn(client, work, evidence):
 
 
 def check(args, evidence):
-    raw_auth = os.environ.pop("STAGE_AUTH", "")
+    raw_auth = os.environ.pop("QA_AUTH", "")
     verify_host()
-    require(raw_auth, "STAGE_AUTH is required")
+    require(raw_auth, "QA_AUTH is required")
     credentials = json.loads(raw_auth)
     require(isinstance(credentials, dict) and set(credentials) == {"username", "password"}
-            and all(isinstance(v, str) and v for v in credentials.values()), "Invalid STAGE_AUTH format")
+            and all(isinstance(v, str) and v for v in credentials.values()), "Invalid QA_AUTH format")
     agent = args.agent.resolve()
     metadata = args.metadata.resolve()
-    require(re.fullmatch(r"[0-9a-f]{40}", args.commit), "Expected a full stage commit SHA")
+    require(re.fullmatch(r"[0-9a-f]{40}", args.commit), "Expected a full commit SHA")
     meta = json.loads(metadata.read_text())
-    require(meta.get("environment") == "stage" and meta.get("commit_sha") == args.commit,
-            "Build metadata does not match the expected stage commit")
+    require(meta.get("environment") == args.environment and meta.get("commit_sha") == args.commit,
+            "Build metadata does not match the expected environment and commit")
     require(b"arm64" in output("/usr/bin/lipo", "-archs", str(agent)).split(),
             "Packaged M1 has no arm64 slice")
-    with tempfile.TemporaryDirectory(prefix="deh-stage-", dir=args.scratch_parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix="deh-qa-", dir=args.scratch_parent) as tmp:
         root = Path(tmp).resolve()
         work = root / "project"
         home = root / "home"
@@ -291,7 +291,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", type=Path)
     parser.add_argument("metadata", type=Path)
-    parser.add_argument("--commit", default=STAGE_COMMIT, help="full SHA of the verified stage deployment")
+    parser.add_argument("--commit", default=STAGE_COMMIT, help="full SHA of the verified deployment")
+    parser.add_argument("--environment", choices=("stage", "user"), default="stage")
     parser.add_argument("--scratch-parent", type=Path, help="existing parent on the APFS volume to test")
     evidence = {"status": "failed"}
     try:

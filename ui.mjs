@@ -1,4 +1,4 @@
-// node ui.mjs <agent> [prefix…]: start the agent, open its UI in headless Chrome and click through the screens before sign-in.
+// node ui.mjs <agent> [prefix…]: start the agent, open its UI in headless Chrome and click through the SSO screens before sign-in.
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,28 +41,27 @@ try {
   const until = async (pred) => { let s; for (let i = 0; i < 30; i += 1) { s = await state(); if (s && pred(s)) return s; await sleep(1000); } return s; };
   const click = (text) => ev(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim() === ${JSON.stringify(text)}).click()`);
 
-  let s = await until((x) => x.fields.includes('username') && x.path === '/auth/login');
-  check('login screen', s.path === '/auth/login' && s.fields.join() === 'username,password' && s.buttons.includes('Создать аккаунт'), JSON.stringify(s));
+  const link = () => ev(`[...document.querySelectorAll('a')].find((a) => a.innerText.trim() === 'Продолжить вход в браузере')?.href ?? ''`);
+
+  let s = await until((x) => x.path === '/auth/login' && x.buttons.includes('Войти через SSO'));
+  check('login screen', s.fields.length === 0 && ['Войти через SSO', 'Войти в другой аккаунт', 'Зарегистрироваться'].every((b) => s.buttons.includes(b)), JSON.stringify(s));
   await shot('1-login');
 
-  await click('Забыли пароль?');
-  s = await until((x) => x.text.includes('Вспоминаете'));
-  check('forgot password screen', s.text.includes('Вспоминаете') && s.buttons.includes('Войти'), s.text);
-  await shot('2-forgot');
+  await click('Зарегистрироваться');
+  s = await until((x) => x.text.includes('Регистрация в DEH'));
+  check('registration form', ['last_name', 'first_name', 'email', 'phone', 'login', 'password'].every((f) => s.fields.includes(f))
+    && s.buttons.includes('Отправить заявку') && s.buttons.includes('Ко входу'), JSON.stringify(s));
+  await shot('2-register');
 
-  await click('Создать аккаунт');
-  s = await until((x) => x.path === '/auth/register');
-  check('register screen', s.path === '/auth/register' && s.fields.includes('username'), s.path);
-  await shot('3-register');
+  await click('Ко входу');
+  s = await until((x) => x.text.includes('Вход в DEH') && x.buttons.includes('Войти через SSO'));
+  check('back to sign-in', s.fields.length === 0, s.text);
 
-  await click('Войти');
-  s = await until((x) => x.path === '/auth/login' && x.buttons.includes('Забыли пароль?'));
-  await ev(`(() => { const set = (n, v) => { const e = document.querySelector('input[name=' + n + ']');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, v); e.dispatchEvent(new Event('input', { bubbles: true })); };
-    set('username', 'arm64-smoke-no-such-user'); set('password', 'wrong-password-1'); document.querySelector('button[type=submit]').click(); })()`);
-  s = await until((x) => x.text.includes('Неверный логин'));
-  check('gateway rejects a wrong password', s.text.includes('Неверный логин'), s.text);
-  await shot('4-wrong-password');
+  await click('Войти через SSO');
+  s = await until((x) => x.buttons.includes('Начать вход заново'));
+  const sso = new URL((await link()) || 'about:blank');
+  check('SSO sign-in starts', s.buttons.includes('Начать вход заново') && sso.protocol === 'https:', `${s.buttons.join('|')} ${sso.host}`);
+  await shot('3-sso-started');
   ws.close();
 } catch (e) {
   check('run', false, String(e));

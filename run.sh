@@ -49,10 +49,10 @@ if [ -n "$TESTS" ]; then
     step pytest targeted; echo "pytest: $(grep -E '[0-9]+ (passed|failed)' "$LOGS/pytest.log" | tail -1)"
   rm -f "$GIT_ASKPASS"; exit $FAILED
 fi
-if [ "${1:-}" = "stage-build" ]; then
-  [ "$M1_ENV" = stage ] && step fetch fetch || exit 1
+if [ "${1:-}" = "pinned-build" ]; then
+  case $M1_ENV in stage|user) step fetch fetch || exit 1 ;; *) exit 1 ;; esac
   actual=$(tail -1 "$LOGS/fetch.log")
-  [ "$actual" = "$REF" ] || { echo "Unexpected stage commit"; exit 1; }
+  [ "$actual" = "$REF" ] || { echo "Unexpected $M1_ENV commit"; exit 1; }
   echo "commit $actual"
   unset GITLAB_TOKEN
   rm -f "$GIT_ASKPASS"

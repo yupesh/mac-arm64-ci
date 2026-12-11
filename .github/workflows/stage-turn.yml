@@ -29,7 +29,7 @@ jobs:
           M1_STAGE_BROKER_PUBLIC_KEY: ${{ vars.M1_STAGE_BROKER_PUBLIC_KEY }}
         run: |
           test -n "$M1_STAGE_BROKER_PUBLIC_KEY" || { echo 'Missing stage broker public key'; exit 1; }
-          ./run.sh stage-build
+          ./run.sh pinned-build
       - name: Connect stage VPN
         env:
           VPN_CONFIG: ${{ secrets.VPN_CONFIG }}
@@ -39,10 +39,10 @@ jobs:
           ./vpn.sh probe >logs/vpn-probe.log 2>&1
       - name: Test SSO and file delivery
         env:
-          STAGE_AUTH: ${{ secrets.STAGE_AUTH }}
+          QA_AUTH: ${{ secrets.STAGE_AUTH }}
         run: |
           umask 077
-          test -n "$STAGE_AUTH" || { echo 'Missing stage CI login'; exit 1; }
+          test -n "$QA_AUTH" || { echo 'Missing stage CI login'; exit 1; }
           build_dir=src/app/desktop/.build/web-agent
           python3 arm_stage_turn.py "$build_dir/dist/m1-agent" \
             "$build_dir/defaults/stage/m1-build.json" --commit "$REF" \

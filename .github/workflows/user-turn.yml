@@ -1,0 +1,53 @@
+name: mac-arm64-user-turn
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: full commit SHA of the user build
+        required: true
+
+permissions:
+  contents: read
+concurrency:
+  group: mac-arm64
+  cancel-in-progress: false
+
+jobs:
+  user:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      REF: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build pinned user client
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          M1_ENV: user
+        run: ./run.sh pinned-build
+      - name: Test SSO and file delivery
+        env:
+          QA_AUTH: ${{ secrets.QA_AUTH }}
+        run: |
+          umask 077
+          test -n "$QA_AUTH" || { echo 'Missing QA login'; exit 1; }
+          build_dir=src/app/desktop/.build/web-agent
+          python3 arm_stage_turn.py "$build_dir/dist/m1-agent" \
+            "$build_dir/defaults/user/m1-build.json" --environment user --commit "$REF" \
+            --scratch-parent "$RUNNER_TEMP" >"$RUNNER_TEMP/user-receipt.json"
+      - name: Encrypt logs and receipt
+        if: ${{ !cancelled() }}
+        run: |
+          command -v age >/dev/null || brew install -q age >/dev/null
+          cp "$RUNNER_TEMP/user-receipt.json" logs/ 2>/dev/null || true
+          tar czf - logs | age -r "$(cat logs.recipient)" -o "$RUNNER_TEMP/user-turn.tgz.age"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: user-turn-${{ github.run_id }}
+          path: ${{ runner.temp }}/user-turn.tgz.age
+          if-no-files-found: ignore
+          retention-days: 7
