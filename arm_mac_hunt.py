@@ -4,6 +4,7 @@
 
 fd:      Finder-like open-file limit (soft 256) on a 3000-file local project.
 exfat:   local project on an exFAT disk image, where macOS keeps xattrs in ._ files.
+apfs:    the same quarantine/Finder tag/.DS_Store steps on APFS (control for exfat).
 case:    case-only rename of the project folder on case-insensitive APFS.
 QA_AUTH as in arm_stage_turn.py. Standard output is one JSON receipt.
 """
@@ -158,6 +159,51 @@ def scenario_fd(args, credentials, root, nofile):
     return session(args, credentials, root, f"fd{nofile or 0}", body, nofile)
 
 
+TAGS = ("com.apple.metadata:_kMDItemUserTags",
+        "62706c6973743030a101555265640a36080a0000000000000101000000000000000200000000000000000000000000000010")
+
+
+def xattrs(path):
+    if not path.exists():
+        return None
+    return subprocess.run(["/usr/bin/xattr", str(path)], capture_output=True, text=True).stdout.split()
+
+
+def mark(path):
+    subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", str(path)], check=True)
+    subprocess.run(["/usr/bin/xattr", "-wx", TAGS[0], TAGS[1], str(path)], check=True)
+
+
+def attribute_session(args, credentials, root, tag, work):
+    """Agent lists, renames and edits files that carry quarantine and a Finder tag."""
+    work.mkdir()
+    (work / "report.txt").write_text("quarterly report\n")
+    (work / "notes.txt").write_text("notes\n")
+    (work / ".DS_Store").write_bytes(b"\0\0\0\1Bud1" + b"\0" * 64)
+    mark(work / "report.txt")
+    mark(work / "notes.txt")
+    before = {"listing": listing(work), "report": xattrs(work / "report.txt"), "notes": xattrs(work / "notes.txt")}
+
+    def body(client, out):
+        out["before"] = before
+        out["open"] = open_project(client, work)
+        out["turn_list"] = turn(client, "Выполни ls -la в корне папки проекта и запиши его вывод "
+                                "как есть в новый файл list.txt.")
+        out["list_txt"] = (work / "list.txt").read_text()[:1500] if wait_file(work / "list.txt") else None
+        out["turn_rename"] = turn(client, "Переименуй report.txt в final.txt, ничего больше не меняй.")
+        time.sleep(10)
+        out["after_rename"] = listing(work)
+        out["final_xattr"] = xattrs(work / "final.txt")
+        out["notes_xattr_untouched"] = xattrs(work / "notes.txt")
+        out["turn_edit"] = turn(client, "Допиши в конец notes.txt строку done.")
+        time.sleep(5)
+        out["after_edit"] = listing(work)
+        out["notes_txt"] = (work / "notes.txt").read_text()[:200]
+        out["notes_xattr_after_edit"] = xattrs(work / "notes.txt")
+        out["ds_store_bytes"] = (work / ".DS_Store").stat().st_size if (work / ".DS_Store").exists() else None
+    return session(args, credentials, root, tag, body)
+
+
 def scenario_exfat(args, credentials, root):
     image = root / "x.dmg"
     subprocess.run(["hdiutil", "create", "-size", "200m", "-fs", "ExFAT", "-volname", "DEHX",
@@ -167,32 +213,13 @@ def scenario_exfat(args, credentials, root):
     subprocess.run(["hdiutil", "attach", str(image), "-mountpoint", str(mount), "-nobrowse"],
                    check=True, capture_output=True)
     try:
-        work = mount / "proj"
-        work.mkdir()
-        (work / "report.txt").write_text("quarterly report\n")
-        subprocess.run(["xattr", "-w", "com.apple.quarantine", "0081;00000000;Safari;", str(work / "report.txt")],
-                       check=True)
-        (work / "notes.txt").write_text("notes\n")
-        before = listing(work)
-
-        def body(client, out):
-            out["before"] = before
-            out["open"] = open_project(client, work)
-            out["turn_list"] = turn(client, "Выполни ls -la в корне папки проекта и запиши его вывод "
-                                    "как есть в новый файл list.txt.")
-            out["list_txt"] = (work / "list.txt").read_text()[:1500] if wait_file(work / "list.txt") else None
-            out["turn_rename"] = turn(client, "Переименуй report.txt в final.txt, ничего больше не меняй.")
-            time.sleep(10)
-            out["after_rename"] = listing(work)
-            xa = subprocess.run(["xattr", "-l", str(work / "final.txt")], capture_output=True, text=True)
-            out["final_xattr"] = xa.stdout[:300] if (work / "final.txt").exists() else None
-            out["turn_edit"] = turn(client, "Допиши в конец notes.txt строку done.")
-            time.sleep(5)
-            out["after_edit"] = listing(work)
-            out["notes_txt"] = (work / "notes.txt").read_text()[:200]
-        return session(args, credentials, root, "exfat", body)
+        return attribute_session(args, credentials, root, "exfat", mount / "proj")
     finally:
         subprocess.run(["hdiutil", "detach", str(mount), "-force"], capture_output=True)
+
+
+def scenario_apfs(args, credentials, root):
+    return attribute_session(args, credentials, root, "apfs", root / "apfs-proj")
 
 
 def scenario_case(args, credentials, root):
@@ -230,7 +257,7 @@ def main():
     parser.add_argument("agent", type=Path)
     parser.add_argument("metadata", type=Path)
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--only", default="fd,exfat,case")
+    parser.add_argument("--only", default="fd,apfs,exfat,case")
     parser.add_argument("--scratch-parent", type=Path)
     args = parser.parse_args()
     args.agent = args.agent.resolve()
@@ -251,6 +278,8 @@ def main():
             if "fd" in only:
                 evidence["fd_256"] = scenario_fd(args, credentials, root, 256)
                 evidence["fd_default"] = scenario_fd(args, credentials, root, None)
+            if "apfs" in only:
+                evidence["apfs"] = scenario_apfs(args, credentials, root)
             if "exfat" in only:
                 evidence["exfat"] = scenario_exfat(args, credentials, root)
             if "case" in only:

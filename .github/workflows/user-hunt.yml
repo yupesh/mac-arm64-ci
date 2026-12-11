@@ -5,6 +5,9 @@ on:
       ref:
         description: full commit SHA of the user build
         required: true
+      only:
+        description: comma-separated scenarios (fd, apfs, exfat, case)
+        default: fd,apfs,exfat,case
 
 permissions:
   contents: read
@@ -19,6 +22,7 @@ jobs:
     timeout-minutes: 90
     env:
       REF: ${{ inputs.ref }}
+      ONLY: ${{ inputs.only }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +40,7 @@ jobs:
           test -n "$QA_AUTH" || { echo 'Missing QA login'; exit 1; }
           build_dir=src/app/desktop/.build/web-agent
           python3 arm_mac_hunt.py "$build_dir/dist/m1-agent" \
-            "$build_dir/defaults/user/m1-build.json" --commit "$REF" \
+            "$build_dir/defaults/user/m1-build.json" --commit "$REF" --only "$ONLY" \
             --scratch-parent "$RUNNER_TEMP" >"$RUNNER_TEMP/user-receipt.json"
       - name: Encrypt logs and receipt
         if: ${{ !cancelled() }}
