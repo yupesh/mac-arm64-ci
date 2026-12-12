@@ -1,4 +1,4 @@
-"""macOS-only scenarios with a packaged user M1 on an ARM runner.
+"""macOS-only scenarios with a packaged user or stage M1 on an ARM runner.
 
     python3 arm_mac_hunt.py /path/to/m1-agent /path/to/user/m1-build.json --commit <sha>
 
@@ -297,7 +297,7 @@ def main():
         credentials = json.loads(os.environ.pop("QA_AUTH", "") or "{}")
         require(set(credentials) == {"username", "password"}, "Invalid QA_AUTH format")
         meta = json.loads(args.metadata.read_text())
-        require(meta.get("environment") == "user" and meta.get("commit_sha") == args.commit,
+        require(meta.get("environment") in {"user", "stage"} and meta.get("commit_sha") == args.commit,
                 "Build metadata does not match")
         with tempfile.TemporaryDirectory(prefix="deh-qa-", dir=args.scratch_parent) as tmp:
             root = Path(tmp).resolve()

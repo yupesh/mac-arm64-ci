@@ -1,0 +1,74 @@
+name: mac-arm64-stage-hunt
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: full commit SHA of the stage build
+        required: true
+      only:
+        description: comma-separated scenarios (fd, apfs, exfat, case, locked)
+        default: apfs,exfat,locked
+
+permissions:
+  contents: read
+concurrency:
+  group: mac-arm64
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    environment: stage-qa
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      REF: ${{ inputs.ref }}
+      ONLY: ${{ inputs.only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build pinned stage client
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          M1_ENV: stage
+          M1_STAGE_BROKER_PUBLIC_KEY: ${{ vars.M1_STAGE_BROKER_PUBLIC_KEY }}
+        run: |
+          test -n "$M1_STAGE_BROKER_PUBLIC_KEY" || { echo 'Missing stage broker public key'; exit 1; }
+          ./run.sh pinned-build
+      - name: Connect stage VPN
+        env:
+          VPN_CONFIG: ${{ secrets.VPN_CONFIG }}
+          VPN_AUTH: ${{ secrets.VPN_AUTH }}
+        run: |
+          ./vpn.sh up >logs/vpn-up.log 2>&1
+          ./vpn.sh probe >logs/vpn-probe.log 2>&1
+      - name: macOS hunt scenarios
+        env:
+          QA_AUTH: ${{ secrets.STAGE_AUTH }}
+        run: |
+          umask 077
+          test -n "$QA_AUTH" || { echo 'Missing stage CI login'; exit 1; }
+          build_dir=src/app/desktop/.build/web-agent
+          python3 arm_mac_hunt.py "$build_dir/dist/m1-agent" \
+            "$build_dir/defaults/stage/m1-build.json" --commit "$REF" --only "$ONLY" \
+            --scratch-parent "$RUNNER_TEMP" >"$RUNNER_TEMP/stage-receipt.json"
+      - name: Disconnect stage VPN
+        if: always()
+        run: ./vpn.sh down
+      - name: Encrypt logs and receipt
+        if: ${{ !cancelled() }}
+        run: |
+          command -v age >/dev/null || brew install -q age >/dev/null
+          cp "$RUNNER_TEMP/stage-receipt.json" logs/ 2>/dev/null || true
+          tar czf - logs | age -r "$(cat logs.recipient)" -o "$RUNNER_TEMP/stage-hunt.tgz.age"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: stage-hunt-${{ github.run_id }}
+          path: ${{ runner.temp }}/stage-hunt.tgz.age
+          if-no-files-found: ignore
+          retention-days: 7
