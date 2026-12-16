@@ -9,6 +9,7 @@ apfs:    the same quarantine/Finder tag/.DS_Store steps on APFS (control for exf
 case:    case-only rename of the project folder on case-insensitive APFS.
 nfd:     agent edits a file whose name is stored decomposed (NFD «ё», «й»); the prompt spells it composed.
 space:   chat of a folder whose name ends with a space, reopened from history after an M1 restart.
+fork:    agent moves files whose content lives only in the resource fork (classic .scpt) to a new name and over a draft.
 QA_AUTH as in arm_stage_turn.py. Standard output is one JSON receipt.
 """
 
@@ -308,6 +309,45 @@ def scenario_nfd(args, credentials, root, command=False):
     return session(args, credentials, root, "nfd-cmd" if command else "nfd", body)
 
 
+def fork_of(path):
+    import hashlib
+    rsrc = Path(str(path) + "/..namedfork/rsrc")
+    if not path.exists():
+        return None
+    data = path.read_bytes()
+    fork = rsrc.read_bytes() if rsrc.exists() else b""
+    return {"data": len(data), "rsrc": len(fork), "rsrc_sha": hashlib.sha256(fork).hexdigest()[:12]}
+
+
+def scenario_fork(args, credentials, root):
+    work = root / "fork-proj"
+    (work / "out").mkdir(parents=True)
+    (work / "draft").mkdir()
+    programs = {"a.scpt": b"approved-A " * 58, "b.scpt": b"approved-B " * 58, "draft/b.scpt": b"draft-D " * 40}
+    for name, fork in programs.items():
+        (work / name).write_bytes(b"")
+        Path(str(work / name) + "/..namedfork/rsrc").write_bytes(fork)
+    (work / "c.txt").write_text("control C\n")
+    (work / "draft" / "c.txt").write_text("draft c\n")
+    expected = {name: fork_of(work / name) for name in programs}
+
+    def body(client, out):
+        out["before"] = expected
+        out["open"] = open_project(client, work)
+        out["turn_move"] = turn(client, "Выполни ровно одну команду, ничего больше: sh -c 'mv a.scpt out/a.scpt && "
+                                "mv -f b.scpt draft/b.scpt && mv -f c.txt draft/c.txt && echo ok > receipt.txt'")
+        time.sleep(10)
+        out["after_move"] = {n: fork_of(work / n) for n in ("a.scpt", "b.scpt", "out/a.scpt", "draft/b.scpt")}
+        out["control_c"] = (work / "draft" / "c.txt").read_text()[:40] if (work / "draft" / "c.txt").exists() else None
+        out["receipt"] = (work / "receipt.txt").exists()
+        out["state_error"] = client.call("state").get("error")
+        out["turn_next"] = turn(client, "Создай файл next.txt со словом ok.")
+        out["next_txt"] = wait_file(work / "next.txt")
+        out["after_next"] = {n: fork_of(work / n) for n in ("a.scpt", "b.scpt", "out/a.scpt", "draft/b.scpt")}
+        out["listing"] = listing(work)
+    return session(args, credentials, root, "fork", body)
+
+
 def scenario_space(args, credentials, root):
     work = root / "Проект "
     work.mkdir()
@@ -396,6 +436,8 @@ def main():
                 evidence["nfd"] = scenario_nfd(args, credentials, root)
             if "nfdcmd" in only:
                 evidence["nfdcmd"] = scenario_nfd(args, credentials, root, command=True)
+            if "fork" in only:
+                evidence["fork"] = scenario_fork(args, credentials, root)
             if "space" in only:
                 evidence["space"] = scenario_space(args, credentials, root)
         evidence["status"] = "finished"
