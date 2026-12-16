@@ -7,6 +7,8 @@ exfat:   local project on an exFAT disk image, where macOS keeps xattrs in ._ fi
 locked:  agent renames a Finder-locked (uchg) file; native mv is the control.
 apfs:    the same quarantine/Finder tag/.DS_Store steps on APFS (control for exfat).
 case:    case-only rename of the project folder on case-insensitive APFS.
+nfd:     agent edits a file whose name is stored decomposed (NFD «ё», «й»); the prompt spells it composed.
+space:   chat of a folder whose name ends with a space, reopened from history after an M1 restart.
 QA_AUTH as in arm_stage_turn.py. Standard output is one JSON receipt.
 """
 
@@ -115,9 +117,9 @@ def wait_file(path, seconds=20):
     return path.exists()
 
 
-def session(args, credentials, root, tag, body, nofile=None):
-    home = root / f"home-{tag}"
-    home.mkdir()
+def session(args, credentials, root, tag, body, nofile=None, home_tag=None):
+    home = root / f"home-{home_tag or tag}"
+    home.mkdir(exist_ok=True)
     env = {"PATH": os.defpath, "HOME": str(home), "TMPDIR": str(root), "M1_SERVER": "main",
            "SSL_CERT_FILE": "/etc/ssl/cert.pem", "REQUESTS_CA_BUNDLE": "/etc/ssl/cert.pem",
            "DEH_TAG": tag}
@@ -279,6 +281,79 @@ def scenario_locked(args, credentials, root):
         subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(work)], capture_output=True)
 
 
+def scenario_nfd(args, credentials, root):
+    import unicodedata
+    work = root / "nfd-proj"
+    work.mkdir()
+    name = unicodedata.normalize("NFD", "Отчёт за май.txt")
+    (work / name).write_text("итого: 10\n")
+    native = [p.name for p in work.iterdir()]
+
+    def body(client, out):
+        out["stored_forms"] = [{"nfd": unicodedata.is_normalized("NFD", n), "nfc": unicodedata.is_normalized("NFC", n)} for n in native]
+        out["open"] = open_project(client, work)
+        out["turn_edit"] = turn(client, "Допиши в конец файла «Отчёт за май.txt» строку «проверено» и создай файл receipt.txt со словом ok.")
+        time.sleep(10)
+        out["after_edit"] = listing(work)
+        out["report_text"] = [(p.name == name, p.read_text(errors="replace")[:200]) for p in work.iterdir() if p.name.startswith("Отч") or unicodedata.normalize("NFC", p.name).startswith("Отч")]
+        out["receipt"] = (work / "receipt.txt").exists()
+        out["state_error"] = client.call("state").get("error")
+        out["turn_next"] = turn(client, "Создай файл next.txt со словом ok.")
+        out["next_txt"] = wait_file(work / "next.txt")
+        out["after_next"] = listing(work)
+    return session(args, credentials, root, "nfd", body)
+
+
+def scenario_space(args, credentials, root):
+    work = root / "Проект "
+    work.mkdir()
+    (work / "notes.txt").write_text("notes\n")
+    saved = {}
+
+    def first(client, out):
+        out["open"] = open_project(client, work)
+        saved["ref"] = (out["open"] or {}).get("source_ref")
+        out["turn"] = turn(client, "Создай файл b.txt со словом beta.")
+        out["b_txt"] = wait_file(work / "b.txt")
+
+    def second(client, out):
+        history = client.call("history")
+        (LOGS / "space-history.json").write_text(json.dumps(history, ensure_ascii=False)[:200000])
+        entries = history.get("entries", history.get("sessions", [])) if isinstance(history, dict) else history
+        entry = next((e for e in entries if e.get("workspace_source_ref") == saved.get("ref")), None)
+        out["history_entries"] = len(entries)
+        require(entry, "chat of the folder is missing from history")
+        out["history_path"] = entry.get("workspace") or entry.get("workspace_display_path")
+        path = str(work)
+        try:
+            resolved = client.call("workspace/resolve", {"source_ref": saved["ref"]})
+            out["resolved"] = {k: (repr(v[-12:]) if isinstance(v, str) else v) for k, v in resolved.items()}
+            path = resolved.get("path") or resolved.get("workspace_display_path") or path
+        except CheckFailed as exc:
+            out["cached_path_error"] = str(exc)
+        out["restore_path_repr"] = repr(path[-12:])
+        payload = {
+            "turns": [{k: t[k] for k in ("user", "agent", "workspace_state", "background_processes_stopped") if t.get(k)}
+                      for t in entry.get("turns") or []],
+            "dialogue_fingerprint": entry.get("dialogue_fingerprint"),
+            "history_entry_id": entry.get("conversation_id") or entry.get("run_id"),
+            "created_at": entry.get("created_at"), "title": entry.get("title"),
+            "workspace_source_ref": entry.get("workspace_source_ref"),
+        }
+        try:
+            state = client.call("session/restore", {"payload": payload, "workspace_display_path": path})
+            state = state.get("state", state)
+            out["restore"] = {"turns": (state.get("conversation") or {}).get("turn_count"),
+                              "workspace": (state.get("workspace") or {}).get("status"), "error": state.get("error")}
+        except CheckFailed as exc:
+            out["restore"] = {"failed": str(exc)}
+        out["turn_after"] = turn(client, "Создай файл c.txt со словом gamma.")
+        out["c_txt"] = wait_file(work / "c.txt")
+        out["files"] = listing(work)
+    return {"first": session(args, credentials, root, "space1", first, home_tag="space"),
+            "second": session(args, credentials, root, "space2", second, home_tag="space")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", type=Path)
@@ -313,6 +388,10 @@ def main():
                 evidence["locked"] = scenario_locked(args, credentials, root)
             if "case" in only:
                 evidence["case"] = scenario_case(args, credentials, root)
+            if "nfd" in only:
+                evidence["nfd"] = scenario_nfd(args, credentials, root)
+            if "space" in only:
+                evidence["space"] = scenario_space(args, credentials, root)
         evidence["status"] = "finished"
     except Exception as exc:
         evidence["status"] = "failed"
