@@ -281,9 +281,9 @@ def scenario_locked(args, credentials, root):
         subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(work)], capture_output=True)
 
 
-def scenario_nfd(args, credentials, root):
+def scenario_nfd(args, credentials, root, command=False):
     import unicodedata
-    work = root / "nfd-proj"
+    work = root / ("nfd-cmd-proj" if command else "nfd-proj")
     work.mkdir()
     name = unicodedata.normalize("NFD", "Отчёт за май.txt")
     (work / name).write_text("итого: 10\n")
@@ -292,7 +292,11 @@ def scenario_nfd(args, credentials, root):
     def body(client, out):
         out["stored_forms"] = [{"nfd": unicodedata.is_normalized("NFD", n), "nfc": unicodedata.is_normalized("NFC", n)} for n in native]
         out["open"] = open_project(client, work)
-        out["turn_edit"] = turn(client, "Допиши в конец файла «Отчёт за май.txt» строку «проверено» и создай файл receipt.txt со словом ok.")
+        composed = unicodedata.normalize("NFC", "Отчёт за май.txt")
+        text = (f"Выполни ровно одну команду, ничего больше: sh -c 'printf \"проверено\\n\" >> \"{composed}\" && echo ok > receipt.txt'"
+                if command else "Допиши в конец файла «Отчёт за май.txt» строку «проверено» и создай файл receipt.txt со словом ok.")
+        out["prompt_nfc"] = unicodedata.is_normalized("NFC", text)
+        out["turn_edit"] = turn(client, text)
         time.sleep(10)
         out["after_edit"] = listing(work)
         out["report_text"] = [(p.name == name, p.read_text(errors="replace")[:200]) for p in work.iterdir() if p.name.startswith("Отч") or unicodedata.normalize("NFC", p.name).startswith("Отч")]
@@ -301,7 +305,7 @@ def scenario_nfd(args, credentials, root):
         out["turn_next"] = turn(client, "Создай файл next.txt со словом ok.")
         out["next_txt"] = wait_file(work / "next.txt")
         out["after_next"] = listing(work)
-    return session(args, credentials, root, "nfd", body)
+    return session(args, credentials, root, "nfd-cmd" if command else "nfd", body)
 
 
 def scenario_space(args, credentials, root):
@@ -390,6 +394,8 @@ def main():
                 evidence["case"] = scenario_case(args, credentials, root)
             if "nfd" in only:
                 evidence["nfd"] = scenario_nfd(args, credentials, root)
+            if "nfdcmd" in only:
+                evidence["nfdcmd"] = scenario_nfd(args, credentials, root, command=True)
             if "space" in only:
                 evidence["space"] = scenario_space(args, credentials, root)
         evidence["status"] = "finished"

@@ -6,7 +6,7 @@ on:
         description: full commit SHA of the stage build
         required: true
       only:
-        description: comma-separated scenarios (fd, apfs, exfat, case, locked, nfd, space)
+        description: comma-separated scenarios (fd, apfs, exfat, case, locked, nfd, nfdcmd, space)
         default: apfs,exfat,locked
 
 permissions:
