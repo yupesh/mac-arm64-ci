@@ -486,6 +486,40 @@ def scenario_mvbig(args, credentials, root):
         out["listing_nat"] = listing(natural)
     return session(args, credentials, root, "mvbig", body)
 
+
+def scenario_mvover(args, credentials, root):
+    """A file above the 100 MB cache limit renamed over an existing file; natural request."""
+    import hashlib
+    payload = os.urandom(120 * 1024 * 1024)
+    digest = hashlib.sha256(payload).hexdigest()[:16]
+
+    def seed(name):
+        work = root / name
+        work.mkdir(parents=True)
+        (work / "Созвон 2026-12-01.mp4").write_bytes(payload)
+        (work / "Созвон.mp4").write_bytes(os.urandom(2 * 1024 * 1024))
+        return work
+
+    def where(work):
+        return {str(p.relative_to(work)): (p.stat().st_size, hashlib.sha256(p.read_bytes()).hexdigest()[:16])
+                for p in work.rglob("*.mp4")}
+    strict, natural = seed("mvover-proj"), seed("mvover-nat-proj")
+
+    def body(client, out):
+        out["digest"] = digest
+        out["open"] = open_project(client, strict)
+        out["turn_strict"] = turn(client, "Выполни ровно одну команду, ничего не читая заранее: sh -c "
+                                  "'mv -f \"Созвон 2026-12-01.mp4\" Созвон.mp4; echo $? > rc.txt'")
+        time.sleep(10)
+        out["rc"] = (strict / "rc.txt").read_text().strip() if (strict / "rc.txt").exists() else None
+        out["mp4_strict"] = where(strict)
+        out["open_nat"] = open_project(client, natural)
+        out["turn_natural"] = turn(client, "Переименуй «Созвон 2026-12-01.mp4» в «Созвон.mp4» — старый "
+                                   "«Созвон.mp4» больше не нужен, замени его", seconds=600)
+        time.sleep(10)
+        out["mp4_nat"] = where(natural)
+    return session(args, credentials, root, "mvover", body)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", type=Path)
@@ -532,6 +566,8 @@ def main():
                 evidence["mvsub"] = scenario_mvsub(args, credentials, root)
             if "mvbig" in only:
                 evidence["mvbig"] = scenario_mvbig(args, credentials, root)
+            if "mvover" in only:
+                evidence["mvover"] = scenario_mvover(args, credentials, root)
         evidence["status"] = "finished"
     except Exception as exc:
         evidence["status"] = "failed"
