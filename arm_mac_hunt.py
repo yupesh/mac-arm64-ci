@@ -520,6 +520,53 @@ def scenario_mvover(args, credentials, root):
         out["mp4_nat"] = where(natural)
     return session(args, credentials, root, "mvover", body)
 
+def scenario_plen(args, credentials, root):
+    """macOS PATH_MAX is 1024: a deep folder (allowed in Finder) where the delivery staging name no longer fits."""
+    names = ["Документы по проекту реконструкции", "Переписка с подрядчиками и поставщиками",
+             "Договоры и дополнительные соглашения", "Приложения к договору поставки"]
+
+    def deep(name, total):
+        work = root / name
+        path = work
+        index = 0
+        while len(os.fsencode(str(path / names[index % len(names)]))) + 10 < total:
+            path = path / names[index % len(names)]
+            index += 1
+        path = path / ("p" * (total - len(os.fsencode(str(path))) - 1))
+        path.mkdir(parents=True)
+        (path / "план.md").write_text("# План\n")
+        return work, path
+    over, over_dir = deep("plen-proj", 960)
+    under, under_dir = deep("plen-ctl-proj", 880)
+    fresh = root / "plen-new-proj"
+    fresh.mkdir()
+    rel = "/".join(["n" * 199] * 5)[: 1100 - len(os.fsencode(str(fresh))) - 8]
+
+    def body(client, out):
+        out["over_dir_bytes"] = len(os.fsencode(str(over_dir)))
+        out["under_dir_bytes"] = len(os.fsencode(str(under_dir)))
+        for key, work, folder in (("over", over, over_dir), ("under", under, under_dir)):
+            out[f"open_{key}"] = open_project(client, work)
+            out[f"turn_{key}"] = turn(client, "Найди в папке файл план.md и допиши в его конец строку «Готово»", seconds=600)
+            time.sleep(10)
+            out[f"plan_{key}"] = (folder / "план.md").read_text()
+            out[f"next_{key}"] = turn(client, "Создай в корне рабочей папки файл note.txt с текстом ok")
+            time.sleep(10)
+            out[f"note_{key}"] = ident(work / "note.txt")
+            out[f"state_error_{key}"] = client.call("state").get("error")
+        out["open_new"] = open_project(client, fresh)
+        out["new_rel_bytes"] = len(rel)
+        out["turn_new"] = turn(client, f"Выполни ровно одну команду, ничего не читая заранее: sh -c 'mkdir -p {rel} && "
+                               f"echo x > {rel}/f.txt; echo $? > rc.txt'")
+        time.sleep(10)
+        out["rc_new"] = (fresh / "rc.txt").read_text().strip() if (fresh / "rc.txt").exists() else None
+        out["next_new"] = turn(client, "Создай в корне рабочей папки файл note.txt с текстом ok")
+        time.sleep(10)
+        out["note_new"] = ident(fresh / "note.txt")
+        out["state_error_new"] = client.call("state").get("error")
+    return session(args, credentials, root, "plen", body)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", type=Path)
@@ -568,6 +615,8 @@ def main():
                 evidence["mvbig"] = scenario_mvbig(args, credentials, root)
             if "mvover" in only:
                 evidence["mvover"] = scenario_mvover(args, credentials, root)
+            if "plen" in only:
+                evidence["plen"] = scenario_plen(args, credentials, root)
         evidence["status"] = "finished"
     except Exception as exc:
         evidence["status"] = "failed"
