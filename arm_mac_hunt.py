@@ -442,6 +442,50 @@ def scenario_mvsub(args, credentials, root):
     return session(args, credentials, root, "mvsub", body)
 
 
+
+def scenario_mvbig(args, credentials, root):
+    """BG-0483: a file above the 100 MB cache limit moves by name; out of an unread folder; root control."""
+    import hashlib
+    payload = os.urandom(120 * 1024 * 1024)
+    digest = hashlib.sha256(payload).hexdigest()[:16]
+
+    def seed(name, nested):
+        work = root / name
+        (work / "Записи").mkdir(parents=True)
+        (work / "Архив").mkdir()
+        (work / "Архив" / "h.txt").write_text("h\n")
+        (work / ("Записи/Созвон 2026-12-01.mp4" if nested else "Созвон 2026-12-01.mp4")).write_bytes(payload)
+        return work
+
+    def where(work):
+        found = {}
+        for p in work.rglob("*.mp4"):
+            found[str(p.relative_to(work))] = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+        return found
+    strict, natural, control = seed("mvbig-proj", True), seed("mvbig-nat-proj", True), seed("mvbig-root-proj", False)
+
+    def body(client, out):
+        out["digest"] = digest
+        out["open"] = open_project(client, strict)
+        out["turn_strict"] = turn(client, "Выполни ровно одну команду, ничего не читая заранее: sh -c "
+                                  "'mv \"Записи/Созвон 2026-12-01.mp4\" Архив/; echo $? > rc.txt'")
+        time.sleep(10)
+        out["rc"] = (strict / "rc.txt").read_text().strip() if (strict / "rc.txt").exists() else None
+        out["mp4_strict"] = where(strict)
+        out["state_error"] = client.call("state").get("error")
+        out["open_root"] = open_project(client, control)
+        out["turn_root"] = turn(client, "Выполни ровно одну команду, ничего не читая заранее: sh -c "
+                                "'mv \"Созвон 2026-12-01.mp4\" Архив/; echo $? > rc.txt'")
+        time.sleep(10)
+        out["rc_root"] = (control / "rc.txt").read_text().strip() if (control / "rc.txt").exists() else None
+        out["mp4_root"] = where(control)
+        out["open_nat"] = open_project(client, natural)
+        out["turn_natural"] = turn(client, "Перенеси запись созвона из папки Записи в папку Архив", seconds=600)
+        time.sleep(10)
+        out["mp4_nat"] = where(natural)
+        out["listing_nat"] = listing(natural)
+    return session(args, credentials, root, "mvbig", body)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", type=Path)
@@ -486,6 +530,8 @@ def main():
                 evidence["space"] = scenario_space(args, credentials, root)
             if "mvsub" in only:
                 evidence["mvsub"] = scenario_mvsub(args, credentials, root)
+            if "mvbig" in only:
+                evidence["mvbig"] = scenario_mvbig(args, credentials, root)
         evidence["status"] = "finished"
     except Exception as exc:
         evidence["status"] = "failed"
