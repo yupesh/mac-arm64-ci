@@ -416,7 +416,7 @@ def scenario_mvsub(args, credentials, root):
         (work / "r.txt").write_text("r\n")
         os.utime(work / "old" / "f.txt", (1700000000, 1700000000))
         return work
-    strict, natural = seed("mvsub-proj"), seed("mvsub-nat-proj")
+    strict, natural, folder = seed("mvsub-proj"), seed("mvsub-nat-proj"), seed("mvsub-dir-proj")
     before = ident(natural / "old" / "f.txt")
 
     def body(client, out):
@@ -433,6 +433,12 @@ def scenario_mvsub(args, credentials, root):
         time.sleep(10)
         out["after_nat"] = {"o2/f.txt": ident(natural / "o2" / "f.txt"), "old/f.txt": ident(natural / "old" / "f.txt")}
         out["listing_nat"] = listing(natural)
+        out["open_dir"] = open_project(client, folder)
+        out["turn_dir"] = turn(client, "Выполни ровно одну команду, ничего не читая заранее: sh -c 'mv old/sub o2/sub; echo $? > rc.txt'")
+        time.sleep(10)
+        out["rc_dir"] = (folder / "rc.txt").read_text().strip() if (folder / "rc.txt").exists() else None
+        out["listing_dir"] = listing(folder)
+        out["state_error_dir"] = client.call("state").get("error")
     return session(args, credentials, root, "mvsub", body)
 
 
