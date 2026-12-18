@@ -398,6 +398,44 @@ def scenario_space(args, credentials, root):
             "second": session(args, credentials, root, "space2", second, home_tag="space")}
 
 
+def ident(path):
+    if not path.exists():
+        return None
+    st = path.stat()
+    return {"ino": st.st_ino, "mtime": int(st.st_mtime), "text": path.read_text(errors="replace")[:40] if path.is_file() else None}
+
+
+def scenario_mvsub(args, credentials, root):
+    """BG-0483: move an existing, unread file or folder out of a subfolder; natural request; root->folder control."""
+    def seed(name):
+        work = root / name
+        (work / "old" / "sub").mkdir(parents=True)
+        (work / "o2").mkdir()
+        (work / "old" / "f.txt").write_text("f\n")
+        (work / "old" / "sub" / "s.txt").write_text("s\n")
+        (work / "r.txt").write_text("r\n")
+        os.utime(work / "old" / "f.txt", (1700000000, 1700000000))
+        return work
+    strict, natural = seed("mvsub-proj"), seed("mvsub-nat-proj")
+    before = ident(natural / "old" / "f.txt")
+
+    def body(client, out):
+        out["open"] = open_project(client, strict)
+        out["turn_strict"] = turn(client, "Выполни ровно одну команду, ничего не читая заранее: sh -c 'mv old/f.txt o2/f.txt; echo $? > rc1.txt; "
+                                  "mv old/sub o2/sub; echo $? > rc2.txt; mv r.txt o2/r.txt; echo $? > rc3.txt'")
+        time.sleep(10)
+        out["rc"] = {n: (strict / n).read_text().strip() if (strict / n).exists() else None for n in ("rc1.txt", "rc2.txt", "rc3.txt")}
+        out["after_strict"] = listing(strict)
+        out["state_error"] = client.call("state").get("error")
+        out["open_nat"] = open_project(client, natural)
+        out["before_nat"] = before
+        out["turn_natural"] = turn(client, "Перенеси файл old/f.txt в папку o2")
+        time.sleep(10)
+        out["after_nat"] = {"o2/f.txt": ident(natural / "o2" / "f.txt"), "old/f.txt": ident(natural / "old" / "f.txt")}
+        out["listing_nat"] = listing(natural)
+    return session(args, credentials, root, "mvsub", body)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("agent", type=Path)
@@ -440,6 +478,8 @@ def main():
                 evidence["fork"] = scenario_fork(args, credentials, root)
             if "space" in only:
                 evidence["space"] = scenario_space(args, credentials, root)
+            if "mvsub" in only:
+                evidence["mvsub"] = scenario_mvsub(args, credentials, root)
         evidence["status"] = "finished"
     except Exception as exc:
         evidence["status"] = "failed"
