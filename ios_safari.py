@@ -31,6 +31,17 @@ return JSON.stringify({scale: +vv.scale.toFixed(3), vv: [Math.round(vv.width), M
   list: q('.m1d-chat-scroll') ? q('.m1d-chat-scroll').clientHeight : null,
   active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null});
 """
+SYNC = "const vv = visualViewport; const app = () => document.querySelector('.m1d-app');"
+VARIANTS = {
+    "stage": ("", ""),
+    "fix": (FIX_CSS, ""),
+    "scroll0": (FIX_CSS, SYNC + " vv.addEventListener('resize', () => { if (Math.abs(vv.scale - 1) < 0.01) window.scrollTo(0, 0); });"),
+    "fixed": (FIX_CSS + " .m1d-app { position: fixed; inset: 0 0 auto 0; }",
+              SYNC + " const move = () => { if (app()) app().style.transform = `translateY(${vv.offsetTop}px)`; };"
+              " vv.addEventListener('resize', move); vv.addEventListener('scroll', move);"),
+    "lock": (FIX_CSS + " html, body { height: 100%; min-height: 0; overflow: hidden; }",
+             SYNC + " vv.addEventListener('resize', () => { if (Math.abs(vv.scale - 1) < 0.01) window.scrollTo(0, 0); });"),
+}
 OPEN_CHAT = """
 const click = (e) => { if (e) e.click(); return !!e; };
 const byLabel = (re) => [...document.querySelectorAll('button[aria-label]')].find((b) => re.test(b.getAttribute('aria-label')));
@@ -118,31 +129,30 @@ class Run:
             time.sleep(pause if done else 0.5)
         return self.driver.execute_script("return !!document.querySelector('#project-message')")
 
+    def inject(self, tag: str) -> None:
+        css, js = VARIANTS[tag]
+        self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
+        if js:
+            self.driver.execute_script("if (!window.__qa) { window.__qa = 1; " + js + " }")
+        time.sleep(1)
+
     def variant(self, tag: str) -> None:
-        fix = tag == "fix"
-        self.load(fix)
-        self.measure(f"{tag}-home")
-        self.tap("#home-message")
-        self.measure(f"{tag}-home-focus")
-        self.blur()
-        self.measure(f"{tag}-home-blur")
-        self.load(fix)
-        self.tap(".m1d-text-control select")
-        self.measure(f"{tag}-select-open")
-        self.load(fix)
+        self.load(False)
+        self.inject(tag)
         if not self.open_chat():
             print(f"{tag}: no saved chat to open", flush=True)
             return
-        if fix:
-            self.driver.execute_script("const s = document.createElement('style'); s.textContent = arguments[0]; document.head.append(s);", FIX_CSS)
-            time.sleep(1)
+        self.inject(tag)
         self.measure(f"{tag}-chat")
         self.tap("#project-message")
         self.measure(f"{tag}-chat-focus")
-        time.sleep(5)
-        self.measure(f"{tag}-chat-focus-5s")
-        self.blur()
-        self.measure(f"{tag}-chat-blur")
+        self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys("qa")
+        time.sleep(2)
+        self.measure(f"{tag}-chat-typed")
+        self.dismiss_native("Done")
+        time.sleep(2)
+        self.measure(f"{tag}-chat-done")
+        self.driver.execute_script("const e = document.querySelector('#project-message'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));")
 
 
 def main() -> int:
@@ -181,7 +191,7 @@ def main() -> int:
         print("signed in", flush=True)
         time.sleep(3)
         run.dismiss_native("Not Now")
-        for tag in ("stage", "fix"):
+        for tag in os.environ.get("VARIANTS", "stage,fix").split(","):
             try:
                 run.variant(tag)
             except Exception as error:  # keep the other variant
