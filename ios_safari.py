@@ -24,12 +24,12 @@ MEASURE = """
 const q = (s) => document.querySelector(s), vv = window.visualViewport;
 const box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom), Math.round(b.left), Math.round(b.right)]; };
 const f = q('#project-message') || q('#home-message');
-return {scale: +vv.scale.toFixed(3), vv: [Math.round(vv.width), Math.round(vv.height)], off: [Math.round(vv.offsetLeft), Math.round(vv.offsetTop)],
+return JSON.stringify({scale: +vv.scale.toFixed(3), vv: [Math.round(vv.width), Math.round(vv.height)], off: [Math.round(vv.offsetLeft), Math.round(vv.offsetTop)],
   inner: [innerWidth, innerHeight], scrollY: Math.round(scrollY), docH: document.documentElement.scrollHeight,
   hosted: getComputedStyle(document.documentElement).getPropertyValue('--m1-hosted-height').trim(),
   font: f && getComputedStyle(f).fontSize, field: box(f), app: box(q('.m1d-app')), send: box(q('[aria-label="Отправить запрос"]')),
   list: q('.m1d-chat-scroll') ? q('.m1d-chat-scroll').clientHeight : null,
-  active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null};
+  active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null});
 """
 OPEN_CHAT = """
 const click = (e) => { if (e) e.click(); return !!e; };
@@ -66,7 +66,7 @@ class Run:
         self.out, self.driver, self.rows = out, driver, []
 
     def measure(self, name: str, shot: bool = True) -> dict:
-        row = {"step": name, **self.driver.execute_script(MEASURE)}
+        row = {"step": name, **json.loads(self.driver.execute_script(MEASURE))}
         if shot:
             self.driver.get_screenshot_as_file(str(self.out / f"{len(self.rows):02d}-{name}.png"))
         self.rows.append(row)
