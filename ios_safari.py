@@ -99,6 +99,21 @@ done(JSON.stringify({tmp: h.temporary_project_ids || [], ref: w.source_ref || nu
   files: (w.files || []).map((f) => `${f.name || f.relative_path} ${f.size_bytes}`), conversation: (s.conversation || {}).conversation_id || null}));
 }, (e) => done(JSON.stringify({error: String(e), tmp: [], ref: null})));
 """
+WATCH = """
+if (!window.__qaWatch) {
+  window.__qaWatch = []; const log = (x) => window.__qaWatch.push([Math.round(performance.now()), x]);
+  const f = window.fetch;
+  window.fetch = function (url, options) {
+    const u = String(url).split('?')[0], m = (options && options.method) || 'GET';
+    if (m !== 'GET' || /upload|cloud/.test(u)) log(`${m} ${u} ${options && typeof options.body === 'string' ? options.body.slice(0, 80) : ''}`);
+    return f.apply(this, arguments).then((r) => { if (m !== 'GET' || /upload/.test(u)) log(`${r.status} ${u}`); return r; }, (e) => { log(`fail ${u} ${e}`); throw e; });
+  };
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (m, u) { log(`xhr ${m} ${String(u).split('?')[0]}`); this.addEventListener('loadend', () => log(`xhr ${this.status} ${String(u).split('?')[0]}`)); return open.apply(this, arguments); };
+  document.addEventListener('change', (e) => { const t = e.target; if (t && t.type === 'file') log(`change ${[...t.files].map((x) => `${x.name}:${x.size}:${x.type}`).join(',')}`); }, true);
+  document.addEventListener('cancel', (e) => { if (e.target && e.target.type === 'file') log('cancel'); }, true);
+}
+"""
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
 if (b) b.click();
@@ -542,6 +557,7 @@ class Run:
         print(f"{tag} quick chat {quick} source {state['ref']} mark {mark}", flush=True)
         self.rows.append({"step": f"{tag}-chat", "mark": mark, "quick": quick, **state})
         self.wait_for("#project-message", 30)
+        self.driver.execute_script(WATCH)
         self.tap("#project-message")
         self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys(
             f"{mark}: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой {mark}.")
@@ -574,17 +590,22 @@ class Run:
             if cells:
                 cells[0].click()
                 time.sleep(1)
+            self.driver.get_screenshot_as_file(str(self.out / f"{tag}-picker.png"))
         finally:
             self.driver.switch_to.context(web)
         self.native(("Add", "Добавить"), f"{tag}-picker-add")
+        time.sleep(3)
+        self.driver.get_screenshot_as_file(str(self.out / f"{tag}-after-add.png"))
         for _ in range(60):
             time.sleep(1)
             if not self.driver.execute_script("return !!document.querySelector('progress[aria-label=\"Загрузка в облако\"]')"):
                 break
         time.sleep(3)
         panel = self.driver.execute_script("const p = document.querySelector('.m1d-panel-stack'); return p ? p.innerText.replace(/\\s+/g, ' ').slice(0, 500) : null;")
-        self.rows.append({"step": f"{tag}-uploaded", "panel": panel, **json.loads(self.state())})
+        watch = self.driver.execute_script("return window.__qaWatch || null")
+        self.rows.append({"step": f"{tag}-uploaded", "panel": panel, "watch": watch, **json.loads(self.state())})
         print(f"{tag} panel after upload: {panel!r}", flush=True)
+        print(f"{tag} watch: {json.dumps(watch, ensure_ascii=False)[:1500]}", flush=True)
         self.measure(f"{tag}-kb-uploaded")
         self.dismiss_native("Cancel")
         # the close button is past the right edge while the page stays zoomed (BG-0516): close it from the page
@@ -606,6 +627,13 @@ class Run:
         self.turn(f"{tag}-second")
         self.dismiss_native("Done")
         self.measure(f"{tag}-done")
+        for ref in quick:  # the account holds five projects with quick chats
+            self.driver.set_script_timeout(30)
+            done = self.driver.execute_async_script(
+                "const done = arguments[arguments.length - 1]; fetch('/api/v1/session').then((r) => r.json()).then((s) => fetch('/api/v1/cloud', {method: 'POST',"
+                " headers: {'Content-Type': 'application/json', 'X-M1-CSRF': s.csrf_token}, body: JSON.stringify({op: 'delete', project_id: arguments[0]})}))"
+                ".then((r) => r.text()).then((t) => done(t.slice(0, 120)), (e) => done(String(e)));", ref)
+            print(f"{tag} cleanup {ref}: {done}", flush=True)
 
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
@@ -691,10 +719,6 @@ def main() -> int:
                 elif tag.endswith("-type"):
                     run.typing_native(tag)
                 elif tag.endswith("-acc"):
-                    try:
-                        run.typing(tag)
-                    except Exception as error:  # the acceptance path still runs
-                        print(f"{tag} typing failed: {type(error).__name__}", flush=True)
                     run.acceptance(tag)
                 elif tag.startswith(("build", "site")):
                     run.paths(tag)
