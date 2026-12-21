@@ -57,6 +57,12 @@ VARIANTS = {
     "lock": (FIX_CSS + " html, body { height: 100%; min-height: 0; overflow: hidden; }",
              SYNC + " vv.addEventListener('resize', () => { if (Math.abs(vv.scale - 1) < 0.01) window.scrollTo(0, 0); });"),
 }
+HEADER = """
+return [...document.querySelectorAll('.m1d-project-header .m1d-project-actions button')].map((b) => {
+  const r = b.getBoundingClientRect();
+  return [b.getAttribute('aria-label'), Math.round(r.left), Math.round(r.right), innerWidth];
+}).concat([[document.querySelector('.m1d-session-name h1').textContent.slice(0, 40)]]);
+"""
 OPEN_CHAT = """
 const click = (e) => { if (e) e.click(); return !!e; };
 const byLabel = (re) => [...document.querySelectorAll('button[aria-label]')].find((b) => re.test(b.getAttribute('aria-label')));
@@ -635,6 +641,32 @@ class Run:
                 ".then((r) => r.text()).then((t) => done(t.slice(0, 120)), (e) => done(String(e)));", ref)
             print(f"{tag} cleanup {ref}: {done}", flush=True)
 
+    def header(self, tag: str) -> None:
+        """BG-0518: chat header buttons with the saved long title, tapped natively in portrait and landscape."""
+        self.swap(tag)
+        for orientation in ("PORTRAIT", "LANDSCAPE"):
+            self.driver.orientation = "PORTRAIT"
+            self.load(False)
+            if not self.open_chat():
+                print(f"{tag}: no saved chat to open", flush=True)
+                return
+            self.driver.orientation = orientation
+            time.sleep(3)
+            name = f"{tag}-{orientation.lower()}"
+            buttons = self.driver.execute_script(HEADER)
+            self.driver.get_screenshot_as_file(str(self.out / f"{name}-header.png"))
+            print(name, json.dumps(buttons, ensure_ascii=False), flush=True)
+            try:
+                self.driver.find_element(By.CSS_SELECTOR, '.m1d-project-header [aria-label="Навыки"]').click()
+            except Exception as error:
+                print(f"{name} tap Навыки: {type(error).__name__}", flush=True)
+            time.sleep(3)
+            opened = self.driver.execute_script("return !!document.querySelector('.m1d-project-header .m1d-icon-button--active[aria-label=\"Навыки\"]')")
+            self.driver.get_screenshot_as_file(str(self.out / f"{name}-skills.png"))
+            print(f"{name} Навыки panel open: {opened}", flush=True)
+            self.rows.append({"step": name, "buttons": buttons, "skills": opened})
+        self.driver.orientation = "PORTRAIT"
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -720,6 +752,8 @@ def main() -> int:
                     run.typing_native(tag)
                 elif tag.endswith("-acc"):
                     run.acceptance(tag)
+                elif tag.endswith("-hdr"):
+                    run.header(tag)
                 elif tag.startswith(("build", "site")):
                     run.paths(tag)
                 else:
