@@ -42,6 +42,11 @@ switch (arguments[0]) {
   case 'close': return document.querySelector('.m1d-sidebar--mobile-open') ? click(byLabel(/^Закрыть меню$/)) : false;
 }
 """
+SIGN_IN = """
+const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
+if (b) b.click();
+return !!b;
+"""
 
 
 def simulator() -> tuple[str, str, str]:
@@ -146,9 +151,15 @@ def main() -> int:
     run = Run(out, driver)
     try:
         driver.get(URL)
-        end = time.time() + 90
-        while time.time() < end and not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
-            time.sleep(1)
+        run.wait_for("#username, #home-message, button, a")
+        time.sleep(3)
+        if not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
+            driver.execute_script(SIGN_IN)
+            end = time.time() + 60
+            while time.time() < end and not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
+                if len(driver.window_handles) > 1:
+                    driver.switch_to.window(driver.window_handles[-1])
+                time.sleep(1)
         if driver.execute_script("return !!document.querySelector('#username')"):
             driver.execute_script(
                 "document.querySelector('#username').value = arguments[0]; document.querySelector('#password').value = arguments[1];"
@@ -161,6 +172,10 @@ def main() -> int:
             except Exception as error:  # keep the other variant
                 print(f"{tag} failed: {type(error).__name__}", flush=True)
                 (out / f"{tag}-error.txt").write_text(repr(error))
+    except Exception:
+        driver.get_screenshot_as_file(str(out / "failure.png"))
+        (out / "failure.txt").write_text(driver.execute_script("return location.href + '\\n' + document.body.innerText.slice(0, 2000)"))
+        raise
     finally:
         (out / "measure.json").write_text(json.dumps(run.rows, ensure_ascii=False, indent=1))
         driver.quit()
