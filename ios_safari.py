@@ -29,7 +29,13 @@ return JSON.stringify({scale: +vv.scale.toFixed(3), vv: [Math.round(vv.width), M
   hosted: getComputedStyle(document.documentElement).getPropertyValue('--m1-hosted-height').trim(),
   font: f && getComputedStyle(f).fontSize, field: box(f), app: box(q('.m1d-app')), send: box(q('[aria-label="Отправить запрос"]')),
   list: q('.m1d-chat-scroll') ? q('.m1d-chat-scroll').clientHeight : null,
+  focus: box(document.activeElement), asset: ([...document.scripts].map((x) => x.src).find((x) => x.includes('/assets/index-')) || '').split('/').pop(),
   active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null});
+"""
+CLICK_TEXT = """
+const b = [...document.querySelectorAll('button, a')].find((e) => e.textContent.trim() === arguments[0]);
+if (b) b.click();
+return !!b;
 """
 SYNC = "const vv = visualViewport; const app = () => document.querySelector('.m1d-app');"
 VARIANTS = {
@@ -81,7 +87,7 @@ class Run:
         if shot:
             self.driver.get_screenshot_as_file(str(self.out / f"{len(self.rows):02d}-{name}.png"))
         self.rows.append(row)
-        print(name, json.dumps({k: row[k] for k in ("scale", "vv", "off", "hosted", "font", "field", "app")}), flush=True)
+        print(name, json.dumps({k: row[k] for k in ("scale", "vv", "off", "scrollY", "hosted", "font", "field", "focus", "asset")}), flush=True)
         return row
 
     def wait_for(self, selector: str, timeout: float = 90) -> None:
@@ -129,6 +135,68 @@ class Run:
             time.sleep(pause if done else 0.5)
         return self.driver.execute_script("return !!document.querySelector('#project-message')")
 
+    def swap(self, tag: str) -> None:
+        """build — the page and assets come from the branch build through site_proxy.py; site — the real server."""
+        flag = pathlib.Path(os.environ["SWAP_FLAG"])
+        if tag == "build":
+            flag.touch()
+        else:
+            flag.unlink(missing_ok=True)
+
+    def registration(self, tag: str) -> None:
+        """Signed out: the registration form scrolls the window, the last field must stay above the keyboard."""
+        self.swap(tag)
+        self.driver.get(URL)
+        self.wait_for("button")
+        time.sleep(3)
+        self.driver.execute_script(CLICK_TEXT, "Зарегистрироваться")
+        self.wait_for("textarea[name=description]", 30)
+        time.sleep(2)
+        self.measure(f"{tag}-reg")
+        self.tap("textarea[name=description]")
+        self.measure(f"{tag}-reg-focus")
+        self.dismiss_native("Done")
+        self.measure(f"{tag}-reg-done")
+
+    def paths(self, tag: str) -> None:
+        """Every keyboard path the BG-0516/BG-0517 fix touches: home, new project dialog, chat (type, Done, tap out), mode select."""
+        self.swap(tag)
+        self.load(False)
+        self.measure(f"{tag}-home")
+        self.tap("#home-message")
+        self.measure(f"{tag}-home-focus")
+        self.dismiss_native("Done")
+        self.measure(f"{tag}-home-done")
+        self.load(False)
+        if self.driver.execute_script(CLICK_TEXT, "Создать проект"):
+            time.sleep(2)
+            self.tap("input[data-initial-focus]")
+            self.measure(f"{tag}-project-focus")
+            self.dismiss_native("Done")
+            self.measure(f"{tag}-project-done")
+            self.driver.execute_script(CLICK_TEXT, "Отмена")
+        self.load(False)
+        if not self.open_chat():
+            print(f"{tag}: no saved chat to open", flush=True)
+            return
+        self.measure(f"{tag}-chat")
+        self.tap("#project-message")
+        self.measure(f"{tag}-chat-focus")
+        self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys("qa")
+        time.sleep(2)
+        self.measure(f"{tag}-chat-typed")
+        self.dismiss_native("Done")
+        self.measure(f"{tag}-chat-done")
+        self.driver.execute_script("const e = document.querySelector('#project-message'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));")
+        self.tap("#project-message")
+        self.measure(f"{tag}-chat-refocus")
+        self.blur()
+        self.measure(f"{tag}-chat-tapout")
+        self.tap(".m1d-text-control select")
+        self.measure(f"{tag}-select-open")
+        self.dismiss_native("Done")
+        self.measure(f"{tag}-select-done")
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -161,6 +229,10 @@ def main() -> int:
     auth = json.loads(os.environ.pop("QA_AUTH"))
     udid, name, version = simulator()
     print("simulator", name, version, flush=True)
+    if os.environ.get("PROXY_CA"):
+        subprocess.run(["xcrun", "simctl", "boot", udid], check=False)
+        subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["xcrun", "simctl", "keychain", udid, "add-root-cert", os.environ["PROXY_CA"]], check=True)
     options = XCUITestOptions()
     options.browser_name = "Safari"
     options.udid, options.device_name, options.platform_version = udid, name, version
@@ -173,6 +245,15 @@ def main() -> int:
     driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
     run = Run(out, driver)
     try:
+        tags = os.environ.get("VARIANTS", "stage,fix").split(",")
+        if os.environ.get("SWAP_FLAG"):
+            for tag in tags:
+                try:
+                    run.registration(tag)
+                except Exception as error:
+                    print(f"{tag} registration failed: {type(error).__name__}", flush=True)
+                    (out / f"{tag}-reg-error.txt").write_text(repr(error))
+            run.swap("site")
         driver.get(URL)
         run.wait_for("#username, #home-message, button, a")
         time.sleep(3)
@@ -191,9 +272,9 @@ def main() -> int:
         print("signed in", flush=True)
         time.sleep(3)
         run.dismiss_native("Not Now")
-        for tag in os.environ.get("VARIANTS", "stage,fix").split(","):
+        for tag in tags:
             try:
-                run.variant(tag)
+                run.paths(tag) if tag in ("build", "site") else run.variant(tag)
             except Exception as error:  # keep the other variant
                 print(f"{tag} failed: {type(error).__name__}", flush=True)
                 (out / f"{tag}-error.txt").write_text(repr(error))
