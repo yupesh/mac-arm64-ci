@@ -186,6 +186,13 @@ class Run:
             self.measure(f"{tag}-project-done")
             self.driver.execute_script(CLICK_TEXT, "Отмена")
         self.load(False)
+        if self.driver.execute_script(OPEN_CHAT, "menu"):
+            time.sleep(2)
+            self.tap(".m1d-sidebar--mobile-open input")
+            self.measure(f"{tag}-drawer-focus")
+            self.dismiss_native("Done")
+            self.measure(f"{tag}-drawer-done")
+        self.load(False)
         if not self.open_chat():
             print(f"{tag}: no saved chat to open", flush=True)
             return
