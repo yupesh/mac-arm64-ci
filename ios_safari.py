@@ -469,6 +469,48 @@ class Run:
                 print(f"{tag} typing {field} {n}: same={value == text} {value!r}", flush=True)
                 self.dismiss_native("Done")
 
+    def typed_native(self, text: str, words: bool) -> None:
+        """Type through the on-screen keyboard (XCTest typeText into the focused text view); words — one word at a time with pauses, like a person."""
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            view = self.driver.find_element("-ios predicate string", "type IN {'XCUIElementTypeTextView', 'XCUIElementTypeTextField'} AND hasKeyboardFocus == 1")
+            for part in ([w + " " for w in text.split(" ")[:-1]] + [text.split(" ")[-1]]) if words else [text]:
+                view.send_keys(part)
+                if words:
+                    time.sleep(0.5)
+        finally:
+            self.driver.switch_to.context(web)
+
+    def typing_native(self, tag: str) -> None:
+        """Lost characters: WebDriver text against the on-screen keyboard (fast, and word by word), app fields against a plain 14 px textarea."""
+        text = "acc: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой."
+        for field in ("#qa-plain14", "#project-message", "#home-message"):
+            if not self.fresh(tag):
+                return
+            if field == "#home-message":
+                self.load(False)
+                self.driver.execute_script(HOOKS)
+            if field == "#qa-plain14":
+                self.driver.execute_script("const t = document.createElement('textarea'); t.id = 'qa-plain14';"
+                                           " t.style.cssText = 'position:fixed;top:60px;left:10px;width:300px;height:80px;z-index:99999;font-size:14px';"
+                                           " document.body.append(t);")
+            for method in ("web", "keys", "keys-words", "keys", "keys-words"):
+                self.driver.execute_script("const e = document.querySelector(arguments[0]); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));", field)
+                self.tap(field)
+                try:
+                    if method == "web":
+                        self.driver.find_element(By.CSS_SELECTOR, field).send_keys(text)
+                    else:
+                        self.typed_native(text, method == "keys-words")
+                except Exception as error:
+                    print(f"{tag} typing {field} {method} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+                time.sleep(2)
+                value = self.driver.execute_script("return document.querySelector(arguments[0]).value", field)
+                self.rows.append({"step": f"{tag}-typing", "field": field, "method": method, "same": value == text, "value": value})
+                print(f"{tag} typing {field} {method}: same={value == text} {value!r}", flush=True)
+                self.dismiss_native("Done")
+
     def acceptance(self, tag: str) -> None:
         """README: on the phone pick a single file and send a message with the keyboard open (a real quick chat, kept for the next device)."""
         self.swap(tag)
@@ -636,6 +678,8 @@ def main() -> int:
             try:
                 if tag.endswith("-rk"):
                     run.recheck(tag)
+                elif tag.endswith("-type"):
+                    run.typing_native(tag)
                 elif tag.endswith("-acc"):
                     try:
                         run.typing(tag)
