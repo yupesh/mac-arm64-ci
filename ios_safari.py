@@ -116,8 +116,11 @@ class Run:
             time.sleep(1)
 
     def tap(self, selector: str) -> None:
-        self.driver.find_element(By.CSS_SELECTOR, selector).click()
-        time.sleep(3)
+        for _ in range(2):
+            self.driver.find_element(By.CSS_SELECTOR, selector).click()
+            time.sleep(3)
+            if self.driver.execute_script("return document.activeElement === document.querySelector(arguments[0])", selector):
+                return
 
     def dismiss_native(self, label: str) -> None:
         """Close a Safari sheet such as Save Password, which covers the page for taps."""
@@ -186,16 +189,18 @@ class Run:
             self.measure(f"{tag}-project-done")
             self.driver.execute_script(CLICK_TEXT, "Отмена")
         self.load(False)
-        if self.driver.execute_script(OPEN_CHAT, "menu"):
-            time.sleep(2)
-            self.tap(".m1d-sidebar--mobile-open input")
-            self.measure(f"{tag}-drawer-focus")
-            self.dismiss_native("Done")
-            self.measure(f"{tag}-drawer-done")
-        self.load(False)
         if not self.open_chat():
             print(f"{tag}: no saved chat to open", flush=True)
             return
+        if self.driver.execute_script(OPEN_CHAT, "menu"):
+            time.sleep(2)
+            if self.driver.execute_script("return !!document.querySelector('.m1d-sidebar--mobile-open input')"):
+                self.tap(".m1d-sidebar--mobile-open input")
+                self.measure(f"{tag}-drawer-focus")
+                self.dismiss_native("Done")
+                self.measure(f"{tag}-drawer-done")
+            self.driver.execute_script(OPEN_CHAT, "close")
+            time.sleep(2)
         self.measure(f"{tag}-chat")
         self.tap("#project-message")
         self.measure(f"{tag}-chat-focus")
