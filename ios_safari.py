@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import zlib
 
 from appium import webdriver
 from appium.options.ios import XCUITestOptions
@@ -29,6 +30,9 @@ return JSON.stringify({scale: +vv.scale.toFixed(3), vv: [Math.round(vv.width), M
   hosted: getComputedStyle(document.documentElement).getPropertyValue('--m1-hosted-height').trim(),
   font: f && getComputedStyle(f).fontSize, field: box(f), app: box(q('.m1d-app')), send: box(q('[aria-label="Отправить запрос"]')),
   list: q('.m1d-chat-scroll') ? q('.m1d-chat-scroll').clientHeight : null,
+  gap: q('.m1d-chat-scroll') ? (({scrollHeight: h, clientHeight: c, scrollTop: t}) => Math.round(h - c - t))(q('.m1d-chat-scroll')) : null,
+  newer: !!q('.m1d-new-messages'), value: f ? f.value : null, header: box(q('.m1d-project-header')),
+  sent: window.__qaSent || null, picked: window.__qaFiles || null,
   focus: box(document.activeElement), asset: ([...document.scripts].map((x) => x.src).find((x) => x.includes('/assets/index-')) || '').split('/').pop(),
   active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null});
 """
@@ -64,6 +68,24 @@ switch (arguments[0]) {
   case 'close': return document.querySelector('.m1d-sidebar--mobile-open') ? click(byLabel(/^Закрыть меню$/)) : false;
 }
 """
+HOOKS = """
+if (!window.__qaFetch) {
+  window.__qaFetch = window.fetch; window.__qaSent = [];
+  window.fetch = function (url, options) {
+    const body = options && typeof options.body === 'string' ? options.body : '';
+    if (/\\/api\\/v1\\/hosted\\/upload\\//.test(String(url)) || (/\\/api\\/v1\\/action/.test(String(url)) && /"action":"(submit_message|new_conversation)"/.test(body))) {
+      window.__qaSent.push(String(url).split('?')[0].split('/').slice(-2).join('/') + ' ' + body.slice(0, 120));
+      return Promise.reject(new TypeError('qa: blocked'));
+    }
+    return window.__qaFetch.apply(this, arguments);
+  };
+  const click = HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click = function () {
+    if (this.type === 'file') this.addEventListener('change', () => { window.__qaFiles = [...this.files].map((f) => [f.name, f.size, f.type]); }, {once: true});
+    return click.apply(this, arguments);
+  };
+}
+"""
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
 if (b) b.click();
@@ -81,6 +103,18 @@ def simulator() -> tuple[str, str, str]:
     phones = [d for d in devices[runtime] if d["name"].startswith("iPhone") and "Pro" not in d["name"] and "Plus" not in d["name"]]
     phone = (phones or [d for d in devices[runtime] if d["name"].startswith("iPhone")])[0]
     return phone["udid"], phone["name"], runtime.rsplit("iOS-", 1)[1].replace("-", ".")
+
+
+def photos(udid: str, out: pathlib.Path) -> None:
+    """Two different photos in the simulator library, for the upload picker."""
+    for n, color in ((1, (200, 40, 40)), (2, (40, 40, 200))):
+        raw = b"".join(b"\x00" + bytes(color) * 64 for _ in range(64))
+        png = b"\x89PNG\r\n\x1a\n" + b"".join(len(d).to_bytes(4, "big") + t + d + zlib.crc32(t + d).to_bytes(4, "big")
+                                             for t, d in ((b"IHDR", (64).to_bytes(4, "big") * 2 + bytes([8, 2, 0, 0, 0])),
+                                                          (b"IDAT", zlib.compress(raw)), (b"IEND", b"")))
+        (out / f"photo{n}.png").write_bytes(png)
+        subprocess.run(["sips", "-s", "format", "jpeg", str(out / f"photo{n}.png"), "--out", str(out / f"photo{n}.jpg")], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["xcrun", "simctl", "addmedia", udid, str(out / "photo1.jpg"), str(out / "photo2.jpg")], check=True)
 
 
 class Run:
@@ -229,6 +263,115 @@ class Run:
         time.sleep(3)
         self.measure(f"{tag}-portrait")
 
+    def native(self, names: tuple[str, ...], dump: str) -> bool:
+        """Tap the first native element with one of these names (keyboard key, sheet item); dump the native tree when none is there."""
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            for name in names:
+                found = self.driver.find_elements("accessibility id", name)
+                if found:
+                    found[0].click()
+                    time.sleep(2)
+                    print(f"native {name}", flush=True)
+                    return True
+            (self.out / f"{dump}.xml").write_text(self.driver.page_source)
+            print(f"native {names}: none, tree in {dump}.xml", flush=True)
+            return False
+        finally:
+            self.driver.switch_to.context(web)
+
+    def photos(self, tag: str) -> None:
+        """BG-0512: names Safari gives to photos picked from the library (uploads are blocked by HOOKS)."""
+        self.tap('[aria-label="Файлы"]')
+        self.driver.find_element(By.XPATH, "//button[normalize-space()='Загрузить файлы']").click()
+        time.sleep(3)
+        self.measure(f"{tag}-files-sheet")
+        if not self.native(("Photo Library", "Фото"), f"{tag}-sheet"):
+            return
+        time.sleep(4)
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            cells = self.driver.find_elements("-ios predicate string", "type == 'XCUIElementTypeImage' AND name BEGINSWITH 'Photo'")
+            print(f"{tag} library photos: {len(cells)}", flush=True)
+            for cell in cells[:2]:
+                cell.click()
+                time.sleep(1)
+            self.driver.get_screenshot_as_file(str(self.out / f"{tag}-picker.png"))
+            if not cells:
+                (self.out / f"{tag}-picker.xml").write_text(self.driver.page_source)
+        finally:
+            self.driver.switch_to.context(web)
+        self.native(("Add", "Добавить"), f"{tag}-picker-add")
+        time.sleep(4)
+        self.measure(f"{tag}-picked")
+
+    def recheck(self, tag: str) -> None:
+        """Real Safari for the earlier emulated iPhone findings: BG-0515 return key, BG-0513 rotation at the bottom, BG-0514 landscape, BG-0512 photo names."""
+        self.swap(tag)
+        self.load(False)
+        if not self.open_chat():
+            print(f"{tag}: no saved chat to open", flush=True)
+            return
+        self.driver.execute_script(HOOKS)
+        steps = [("return", self.return_key), ("rotate", self.rotate), ("landscape", self.landscape)]
+        if tag.startswith("site"):
+            steps.append(("photos", self.photos))
+        for name, step in steps:
+            try:
+                step(tag)
+            except Exception as error:  # keep the other paths
+                print(f"{tag} {name} failed: {type(error).__name__}", flush=True)
+                (self.out / f"{tag}-{name}-error.txt").write_text(repr(error))
+                self.driver.orientation = "PORTRAIT"
+
+    def return_key(self, tag: str) -> None:
+        self.tap("#project-message")
+        self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys("qa one")
+        time.sleep(1)
+        self.measure(f"{tag}-rk-typed")
+        self.native(("Return", "return", "Go", "Send"), f"{tag}-keyboard")
+        time.sleep(2)
+        self.measure(f"{tag}-rk-return")
+        self.dismiss_native("Done")
+        self.tap('[aria-label="Помощь по вводу сообщения"]')
+        help_text = self.driver.execute_script("const d = document.querySelector('.m1d-composer-help dl'); return d ? d.innerText : null;")
+        print(f"{tag} help: {help_text!r}", flush=True)
+        self.rows.append({"step": f"{tag}-help", "help": help_text})
+        self.driver.execute_script("const b = document.querySelector('[aria-label=\"Закрыть помощь\"]'); if (b) b.click();")
+        self.driver.execute_script("const e = document.querySelector('#project-message'); if (!e) return; const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));")
+        self.blur()
+
+    def to_bottom(self) -> None:
+        self.driver.execute_script("const s = document.querySelector('.m1d-chat-scroll'); if (s) s.scrollTop = s.scrollHeight;")
+        time.sleep(2)
+
+    def rotate(self, tag: str) -> None:
+        """BG-0513: at the bottom of the chat, turn the phone both ways."""
+        self.to_bottom()
+        self.measure(f"{tag}-rot-bottom")
+        self.driver.orientation = "LANDSCAPE"
+        time.sleep(4)
+        self.measure(f"{tag}-rot-land")
+        self.driver.orientation = "PORTRAIT"
+        time.sleep(4)
+        self.measure(f"{tag}-rot-back")
+
+    def landscape(self, tag: str) -> None:
+        """BG-0514: room for messages in landscape, with and without the keyboard."""
+        self.to_bottom()
+        self.driver.orientation = "LANDSCAPE"
+        time.sleep(4)
+        self.measure(f"{tag}-ls")
+        self.tap("#project-message")
+        time.sleep(2)
+        self.measure(f"{tag}-ls-focus")
+        self.dismiss_native("Done")
+        self.measure(f"{tag}-ls-done")
+        self.driver.orientation = "PORTRAIT"
+        time.sleep(3)
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -261,10 +404,12 @@ def main() -> int:
     auth = json.loads(os.environ.pop("QA_AUTH"))
     udid, name, version = simulator()
     print("simulator", name, version, flush=True)
+    subprocess.run(["xcrun", "simctl", "boot", udid], check=False)
+    subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)
     if os.environ.get("PROXY_CA"):
-        subprocess.run(["xcrun", "simctl", "boot", udid], check=False)
-        subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["xcrun", "simctl", "keychain", udid, "add-root-cert", os.environ["PROXY_CA"]], check=True)
+    if "-rk" in os.environ.get("VARIANTS", ""):
+        photos(udid, out)
     options = XCUITestOptions()
     options.browser_name = "Safari"
     options.udid, options.device_name, options.platform_version = udid, name, version
@@ -306,7 +451,12 @@ def main() -> int:
         run.dismiss_native("Not Now")
         for tag in tags:
             try:
-                run.paths(tag) if tag.startswith(("build", "site")) else run.variant(tag)
+                if tag.endswith("-rk"):
+                    run.recheck(tag)
+                elif tag.startswith(("build", "site")):
+                    run.paths(tag)
+                else:
+                    run.variant(tag)
             except Exception as error:  # keep the other variant
                 print(f"{tag} failed: {type(error).__name__}", flush=True)
                 (out / f"{tag}-error.txt").write_text(repr(error))
