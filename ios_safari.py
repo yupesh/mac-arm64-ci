@@ -449,16 +449,16 @@ class Run:
     def typing(self, tag: str) -> None:
         """Text typed by WebDriver into the home field and the chat field, three times each, against what was sent."""
         text = "acc: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой."
-        for field in ("#qa-plain", "#home-message", "#project-message"):
+        for field in ("#qa-plain", "#qa-plain14", "#home-message", "#project-message"):
             if not self.fresh(tag):
                 return
             if field == "#home-message":
                 self.load(False)
                 self.driver.execute_script(HOOKS)
-            if field == "#qa-plain":  # control outside React and the app styles
-                self.driver.execute_script("const t = document.createElement('textarea'); t.id = 'qa-plain';"
-                                           " t.style.cssText = 'position:fixed;top:60px;left:10px;width:300px;height:80px;font-size:16px;z-index:99999';"
-                                           " document.body.append(t);")
+            if field.startswith("#qa-plain"):  # controls outside React: 16 px (no zoom) and 14 px like the app fields (zoom on focus)
+                self.driver.execute_script("const t = document.createElement('textarea'); t.id = arguments[0];"
+                                           " t.style.cssText = 'position:fixed;top:60px;left:10px;width:300px;height:80px;z-index:99999;font-size:' + arguments[1];"
+                                           " document.body.append(t);", field[1:], "14px" if field.endswith("14") else "16px")
             for n in range(3):
                 self.driver.execute_script("const e = document.querySelector(arguments[0]); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));", field)
                 self.tap(field)
@@ -535,9 +535,10 @@ class Run:
         print(f"{tag} panel after upload: {panel!r}", flush=True)
         self.measure(f"{tag}-kb-uploaded")
         self.dismiss_native("Cancel")
-        close = self.visible('[aria-label="Закрыть: Файлы"]')
-        if close:
-            self.click(f"#{close}")
+        # the close button is past the right edge while the page stays zoomed (BG-0516): close it from the page
+        self.driver.execute_script("const b = document.querySelector('[aria-label=\"Закрыть: Файлы\"]'); if (b) b.click();")
+        time.sleep(2)
+        self.wait_for("#project-message", 20)
         self.tap("#project-message")
         row = self.measure(f"{tag}-kb-before-send")
         if not row["value"]:
