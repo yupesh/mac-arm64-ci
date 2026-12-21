@@ -206,6 +206,16 @@ class Run:
         self.measure(f"{tag}-select-open")
         self.dismiss_native("Done")
         self.measure(f"{tag}-select-done")
+        self.driver.orientation = "LANDSCAPE"
+        time.sleep(3)
+        self.measure(f"{tag}-land")
+        self.tap("#project-message")
+        self.measure(f"{tag}-land-focus")
+        self.dismiss_native("Done")
+        self.measure(f"{tag}-land-done")
+        self.driver.orientation = "PORTRAIT"
+        time.sleep(3)
+        self.measure(f"{tag}-portrait")
 
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
