@@ -32,7 +32,7 @@ return JSON.stringify({scale: +vv.scale.toFixed(3), vv: [Math.round(vv.width), M
   list: q('.m1d-chat-scroll') ? q('.m1d-chat-scroll').clientHeight : null,
   gap: q('.m1d-chat-scroll') ? (({scrollHeight: h, clientHeight: c, scrollTop: t}) => Math.round(h - c - t))(q('.m1d-chat-scroll')) : null,
   newer: !!q('.m1d-new-messages'), value: f ? f.value : null, header: box(q('.m1d-project-header')),
-  sent: window.__qaSent || null, picked: window.__qaFiles || null,
+  sent: window.__qaSent || null, picked: window.__qaFiles || null, keys: window.__qaKeys || null,
   focus: box(document.activeElement), asset: ([...document.scripts].map((x) => x.src).find((x) => x.includes('/assets/index-')) || '').split('/').pop(),
   active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null});
 """
@@ -79,6 +79,11 @@ if (!window.__qaFetch) {
     }
     return window.__qaFetch.apply(this, arguments);
   };
+  window.__qaKeys = [];
+  document.addEventListener('keydown', (e) => window.__qaKeys.push(['down', e.key, e.keyCode, e.isComposing, e.shiftKey]), true);
+  window.addEventListener('keydown', (e) => window.__qaKeys.push(['after', e.key, e.defaultPrevented]));
+  document.addEventListener('beforeinput', (e) => window.__qaKeys.push(['input', e.inputType]), true);
+  document.addEventListener('submit', () => window.__qaKeys.push(['submit']), true);
   const click = HTMLInputElement.prototype.click;
   HTMLInputElement.prototype.click = function () {
     if (this.type === 'file') this.addEventListener('change', () => { window.__qaFiles = [...this.files].map((f) => [f.name, f.size, f.type]); }, {once: true});
@@ -281,9 +286,14 @@ class Run:
         finally:
             self.driver.switch_to.context(web)
 
+    def click(self, selector: str) -> None:
+        """One native tap on a control that does not take the focus (a button that opens a dialog)."""
+        self.driver.find_element(By.CSS_SELECTOR, selector).click()
+        time.sleep(2)
+
     def photos(self, tag: str) -> None:
         """BG-0512: names Safari gives to photos picked from the library (uploads are blocked by HOOKS)."""
-        self.tap('[aria-label="Файлы"]')
+        self.click('[aria-label="Файлы"]')
         self.driver.find_element(By.XPATH, "//button[normalize-space()='Загрузить файлы']").click()
         time.sleep(3)
         self.measure(f"{tag}-files-sheet")
@@ -307,41 +317,59 @@ class Run:
         time.sleep(4)
         self.measure(f"{tag}-picked")
 
-    def recheck(self, tag: str) -> None:
-        """Real Safari for the earlier emulated iPhone findings: BG-0515 return key, BG-0513 rotation at the bottom, BG-0514 landscape, BG-0512 photo names."""
-        self.swap(tag)
+    def fresh(self, tag: str) -> bool:
+        """Reload into the saved chat (a reload also drops the zoom of an earlier field) and block sends and uploads."""
+        self.driver.orientation = "PORTRAIT"
         self.load(False)
         if not self.open_chat():
             print(f"{tag}: no saved chat to open", flush=True)
-            return
+            return False
         self.driver.execute_script(HOOKS)
-        steps = [("return", self.return_key), ("rotate", self.rotate), ("landscape", self.landscape)]
+        return True
+
+    def recheck(self, tag: str) -> None:
+        """Real Safari for the earlier emulated iPhone findings: BG-0513 rotation at the bottom, BG-0514 landscape, BG-0515 return key, BG-0512 photo names."""
+        self.swap(tag)
+        steps = [("rotate", self.rotate), ("landscape", self.landscape), ("return-web", self.return_web), ("return-keys", self.return_keys)]
         if tag.startswith("site"):
             steps.append(("photos", self.photos))
         for name, step in steps:
             try:
-                step(tag)
+                if self.fresh(tag):
+                    step(tag)
             except Exception as error:  # keep the other paths
                 print(f"{tag} {name} failed: {type(error).__name__}", flush=True)
                 (self.out / f"{tag}-{name}-error.txt").write_text(repr(error))
-                self.driver.orientation = "PORTRAIT"
+                self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{name}-error.png"))
 
-    def return_key(self, tag: str) -> None:
+    def return_web(self, tag: str) -> None:
+        """BG-0515: text set by WebDriver, then the return key of the on-screen keyboard; then the help."""
         self.tap("#project-message")
         self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys("qa one")
         time.sleep(1)
-        self.measure(f"{tag}-rk-typed")
-        self.native(("Return", "return", "Go", "Send"), f"{tag}-keyboard")
+        self.measure(f"{tag}-rw-typed")
+        self.native(("Return", "return"), f"{tag}-keyboard")
         time.sleep(2)
-        self.measure(f"{tag}-rk-return")
+        self.measure(f"{tag}-rw-return")
         self.dismiss_native("Done")
-        self.tap('[aria-label="Помощь по вводу сообщения"]')
+        self.click('[aria-label="Помощь по вводу сообщения"]')
         help_text = self.driver.execute_script("const d = document.querySelector('.m1d-composer-help dl'); return d ? d.innerText : null;")
         print(f"{tag} help: {help_text!r}", flush=True)
         self.rows.append({"step": f"{tag}-help", "help": help_text})
-        self.driver.execute_script("const b = document.querySelector('[aria-label=\"Закрыть помощь\"]'); if (b) b.click();")
-        self.driver.execute_script("const e = document.querySelector('#project-message'); if (!e) return; const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));")
-        self.blur()
+        self.measure(f"{tag}-help")
+
+    def return_keys(self, tag: str) -> None:
+        """BG-0515 as a user types: letters and return on the on-screen keyboard."""
+        self.tap("#project-message")
+        for key in ("q", "a"):
+            self.native((key, key.upper()), f"{tag}-keys")
+        self.measure(f"{tag}-rk-typed")
+        self.native(("Return", "return"), f"{tag}-keyboard2")
+        time.sleep(2)
+        self.measure(f"{tag}-rk-return")
+        for key in ("w",):
+            self.native((key, key.upper()), f"{tag}-keys2")
+        self.measure(f"{tag}-rk-more")
 
     def to_bottom(self) -> None:
         self.driver.execute_script("const s = document.querySelector('.m1d-chat-scroll'); if (s) s.scrollTop = s.scrollHeight;")
