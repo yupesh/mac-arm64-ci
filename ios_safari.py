@@ -474,7 +474,12 @@ class Run:
         web = self.driver.current_context
         self.driver.switch_to.context("NATIVE_APP")
         try:
-            view = self.driver.find_element("-ios predicate string", "type IN {'XCUIElementTypeTextView', 'XCUIElementTypeTextField'} AND hasKeyboardFocus == 1")
+            views = self.driver.find_elements("-ios predicate string", "type IN {'XCUIElementTypeTextView', 'XCUIElementTypeTextField'}")
+            focused = [v for v in views if v.get_attribute("hasKeyboardFocus") in ("true", "1")]
+            print(f"native text views: {len(views)}, focused: {len(focused)}", flush=True)
+            if not views:
+                (self.out / f"textviews-{int(time.time())}.xml").write_text(self.driver.page_source)
+            view = (focused or views)[-1]
             for part in ([w + " " for w in text.split(" ")[:-1]] + [text.split(" ")[-1]]) if words else [text]:
                 view.send_keys(part)
                 if words:
