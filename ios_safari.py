@@ -91,6 +91,14 @@ if (!window.__qaFetch) {
   };
 }
 """
+STATE = """
+const done = arguments[arguments.length - 1];
+Promise.all(['/api/v1/history', '/api/v1/state'].map((u) => fetch(u).then((r) => r.json()))).then(([h, s]) => {
+const w = s.workspace || {};
+done(JSON.stringify({tmp: h.temporary_project_ids || [], ref: w.source_ref || null, name: w.display_name || null,
+  files: (w.files || []).map((f) => `${f.name || f.relative_path} ${f.size_bytes}`), conversation: (s.conversation || {}).conversation_id || null}));
+}, (e) => done(JSON.stringify({error: String(e), tmp: [], ref: null})));
+"""
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
 if (b) b.click();
@@ -188,6 +196,8 @@ class Run:
 
     def swap(self, tag: str) -> None:
         """build — the page and assets come from the branch build through site_proxy.py; site — the real server."""
+        if not os.environ.get("SWAP_FLAG"):
+            return
         flag = pathlib.Path(os.environ["SWAP_FLAG"])
         if tag.startswith("build"):
             flag.touch()
@@ -408,6 +418,108 @@ class Run:
         self.driver.orientation = "PORTRAIT"
         time.sleep(3)
 
+    def visible(self, selector: str) -> str | None:
+        """Mark the visible element matching selector with an id for a native tap; the id, or None."""
+        return self.driver.execute_script(
+            "const e = [...document.querySelectorAll(arguments[0])].find((x) => x.offsetParent && x.getClientRects().length);"
+            " if (!e) return null; e.id = e.id || 'qa-' + Math.random().toString(36).slice(2, 8); return e.id;", selector)
+
+    def state(self) -> str:
+        """Quick chat ids, the open project and its files, the open conversation."""
+        self.driver.set_script_timeout(30)
+        return self.driver.execute_async_script(STATE)
+
+    def turn(self, tag: str, limit: float = 300) -> dict:
+        """Wait for the agent: the stop button shows, then stays gone for two polls."""
+        start, seen, idle = time.time(), False, 0
+        while time.time() - start < limit:
+            time.sleep(3)
+            busy = self.driver.execute_script("return !!document.querySelector('[aria-label=\"Остановить запуск\"]')")
+            seen = seen or busy
+            idle = 0 if busy else idle + 1
+            if idle >= 2 and (seen or time.time() - start > 30):
+                break
+        tail = self.driver.execute_script("const s = document.querySelector('.m1d-chat-scroll'); return s ? s.innerText.slice(-700) : null;")
+        info = {"step": f"{tag}-answer", "seconds": round(time.time() - start), "busy_seen": seen, "tail": tail,
+                **json.loads(self.state())}
+        self.rows.append(info)
+        print(f"{tag} answer after {info['seconds']} s:", json.dumps(info, ensure_ascii=False)[:900], flush=True)
+        return info
+
+    def acceptance(self, tag: str) -> None:
+        """README: on the phone pick a single file and send a message with the keyboard open (a real quick chat, kept for the next device)."""
+        self.swap(tag)
+        self.load(False)
+        before = json.loads(self.state())["tmp"]
+        mark = f"acc-{int(time.time()) % 100000:05d}"
+        self.tap("#home-message")
+        self.driver.find_element(By.CSS_SELECTOR, "#home-message").send_keys(f"{mark}: ответь одним словом РАЗ.")
+        time.sleep(1)
+        self.measure(f"{tag}-home-typed")
+        send = self.visible('[aria-label="Отправить запрос"]')
+        if not send:
+            print(f"{tag}: no visible send button on home", flush=True)
+            return
+        self.click(f"#{send}")
+        self.turn(f"{tag}-first")
+        state = json.loads(self.state())
+        quick = [ref for ref in state["tmp"] if ref not in before]
+        print(f"{tag} quick chat {quick} source {state['ref']} mark {mark}", flush=True)
+        self.rows.append({"step": f"{tag}-chat", "mark": mark, "quick": quick, **state})
+        self.wait_for("#project-message", 30)
+        self.tap("#project-message")
+        self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys(
+            f"{mark}: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой {mark}.")
+        time.sleep(1)
+        self.measure(f"{tag}-kb-typed")
+        self.click('[aria-label="Файлы"]')
+        time.sleep(1)
+        self.measure(f"{tag}-kb-panel")
+        self.driver.find_element(By.XPATH, "//button[normalize-space()='Загрузить файлы']").click()
+        time.sleep(3)
+        if not self.native(("Photo Library", "Фото"), f"{tag}-sheet"):
+            return
+        time.sleep(4)
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            cells = self.driver.find_elements("-ios predicate string", "type == 'XCUIElementTypeImage' AND name == 'PXGGridLayout-Info'")
+            print(f"{tag} library photos: {len(cells)}", flush=True)
+            if cells:
+                cells[0].click()
+                time.sleep(1)
+        finally:
+            self.driver.switch_to.context(web)
+        self.native(("Add", "Добавить"), f"{tag}-picker-add")
+        for _ in range(60):
+            time.sleep(1)
+            if not self.driver.execute_script("return !!document.querySelector('progress[aria-label=\"Загрузка в облако\"]')"):
+                break
+        time.sleep(3)
+        panel = self.driver.execute_script("const p = document.querySelector('.m1d-panel-stack'); return p ? p.innerText.replace(/\\s+/g, ' ').slice(0, 500) : null;")
+        self.rows.append({"step": f"{tag}-uploaded", "panel": panel, **json.loads(self.state())})
+        print(f"{tag} panel after upload: {panel!r}", flush=True)
+        self.measure(f"{tag}-kb-uploaded")
+        self.dismiss_native("Cancel")
+        close = self.visible('[aria-label="Закрыть: Файлы"]')
+        if close:
+            self.click(f"#{close}")
+        self.tap("#project-message")
+        row = self.measure(f"{tag}-kb-before-send")
+        if not row["value"]:
+            print(f"{tag}: DRAFT LOST after the file pick, typing again", flush=True)
+            self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys(f"{mark}: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой {mark}.")
+            time.sleep(1)
+        send = self.visible('[aria-label="Отправить запрос"]')
+        if not send:
+            print(f"{tag}: no visible send button with the keyboard open", flush=True)
+            return
+        self.click(f"#{send}")
+        self.measure(f"{tag}-kb-sent")
+        self.turn(f"{tag}-second")
+        self.dismiss_native("Done")
+        self.measure(f"{tag}-done")
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -444,7 +556,7 @@ def main() -> int:
     subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)
     if os.environ.get("PROXY_CA"):
         subprocess.run(["xcrun", "simctl", "keychain", udid, "add-root-cert", os.environ["PROXY_CA"]], check=True)
-    if "-rk" in os.environ.get("VARIANTS", ""):
+    if "-rk" in os.environ.get("VARIANTS", "") or "-acc" in os.environ.get("VARIANTS", ""):
         photos(udid, out)
     options = XCUITestOptions()
     options.browser_name = "Safari"
@@ -489,6 +601,8 @@ def main() -> int:
             try:
                 if tag.endswith("-rk"):
                     run.recheck(tag)
+                elif tag.endswith("-acc"):
+                    run.acceptance(tag)
                 elif tag.startswith(("build", "site")):
                     run.paths(tag)
                 else:
