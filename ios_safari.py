@@ -449,12 +449,16 @@ class Run:
     def typing(self, tag: str) -> None:
         """Text typed by WebDriver into the home field and the chat field, three times each, against what was sent."""
         text = "acc: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой."
-        for field in ("#home-message", "#project-message"):
+        for field in ("#qa-plain", "#home-message", "#project-message"):
             if not self.fresh(tag):
                 return
             if field == "#home-message":
                 self.load(False)
                 self.driver.execute_script(HOOKS)
+            if field == "#qa-plain":  # control outside React and the app styles
+                self.driver.execute_script("const t = document.createElement('textarea'); t.id = 'qa-plain';"
+                                           " t.style.cssText = 'position:fixed;top:60px;left:10px;width:300px;height:80px;font-size:16px;z-index:99999';"
+                                           " document.body.append(t);")
             for n in range(3):
                 self.driver.execute_script("const e = document.querySelector(arguments[0]); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));", field)
                 self.tap(field)
@@ -495,10 +499,17 @@ class Run:
             print(f"{tag}: header with Файлы above the screen with the keyboard open, Done first", flush=True)
             self.dismiss_native("Done")
             self.measure(f"{tag}-kb-hidden-done")
-        self.click('[aria-label="Файлы"]')
-        time.sleep(1)
-        self.measure(f"{tag}-kb-panel")
-        self.driver.find_element(By.XPATH, "//button[normalize-space()='Загрузить файлы']").click()
+        upload = "//button[normalize-space()='Загрузить файлы']"
+        for attempt in range(3):  # a tap on a zoomed, scrolled page can land on the field instead of the header button
+            if attempt == 1:
+                self.native(("Файлы",), f"{tag}-files-native")
+            else:
+                self.click('[aria-label="Файлы"]')
+            time.sleep(1)
+            self.measure(f"{tag}-kb-panel{attempt}")
+            if self.driver.find_elements(By.XPATH, upload):
+                break
+        self.driver.find_element(By.XPATH, upload).click()
         time.sleep(3)
         if not self.native(("Photo Library", "Фото"), f"{tag}-sheet"):
             return
