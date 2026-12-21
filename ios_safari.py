@@ -49,7 +49,8 @@ def simulator() -> tuple[str, str, str]:
     devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
     runtimes = sorted((r for r in devices if "iOS" in r and any(d["name"].startswith("iPhone") for d in devices[r])),
                       key=lambda r: [int(x) for x in r.rsplit("iOS-", 1)[1].split("-")])
-    runtime = runtimes[-1]
+    wanted = os.environ.get("IOS", "")
+    runtime = next((r for r in runtimes if r.endswith("iOS-" + wanted.replace(".", "-"))), runtimes[-1])
     phones = [d for d in devices[runtime] if d["name"].startswith("iPhone") and "Pro" not in d["name"] and "Plus" not in d["name"]]
     phone = (phones or [d for d in devices[runtime] if d["name"].startswith("iPhone")])[0]
     return phone["udid"], phone["name"], runtime.rsplit("iOS-", 1)[1].replace("-", ".")
@@ -140,6 +141,7 @@ def main() -> int:
     options.set_capability("appium:wdaLaunchTimeout", 600_000)
     options.set_capability("appium:simulatorStartupTimeout", 600_000)
     options.set_capability("appium:newCommandTimeout", 600)
+    options.set_capability("appium:webviewConnectTimeout", 120_000)
     driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
     run = Run(out, driver)
     try:

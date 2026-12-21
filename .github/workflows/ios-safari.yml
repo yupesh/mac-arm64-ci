@@ -5,6 +5,9 @@ on:
       os:
         description: runner image
         default: macos-15
+      ios:
+        description: iOS runtime version, newest when empty
+        default: '18.6'
 
 permissions:
   contents: read
@@ -38,6 +41,7 @@ jobs:
       - name: Safari on the iPhone simulator
         env:
           QA_AUTH: ${{ secrets.QA_AUTH }}
+          IOS: ${{ inputs.ios }}
         run: |
           umask 077
           test -n "$QA_AUTH" || { echo 'Missing QA login'; exit 1; }
