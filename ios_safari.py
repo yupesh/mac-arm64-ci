@@ -93,6 +93,19 @@ class Run:
         self.driver.find_element(By.CSS_SELECTOR, selector).click()
         time.sleep(3)
 
+    def dismiss_native(self, label: str) -> None:
+        """Close a Safari sheet such as Save Password, which covers the page for taps."""
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            buttons = self.driver.find_elements("accessibility id", label)
+            if buttons:
+                buttons[0].click()
+                time.sleep(2)
+            print(f"native {label}: {len(buttons)}", flush=True)
+        finally:
+            self.driver.switch_to.context(web)
+
     def blur(self) -> None:
         self.driver.execute_script("document.activeElement && document.activeElement.blur()")
         time.sleep(3)
@@ -166,6 +179,8 @@ def main() -> int:
                 " (document.querySelector('#kc-form-login') || document.forms[0]).submit();", auth["username"], auth["password"])
         run.wait_for("#home-message")
         print("signed in", flush=True)
+        time.sleep(3)
+        run.dismiss_native("Not Now")
         for tag in ("stage", "fix"):
             try:
                 run.variant(tag)
