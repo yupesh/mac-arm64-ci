@@ -1,0 +1,169 @@
+"""iPhone Safari (simulator, real taps) on chat.deh: field zoom and the layout under the keyboard, stage CSS against the BG-0516 fix CSS.
+
+QA_AUTH supplies the QA account as JSON with username and password. Measurements and screenshots go to the output folder only.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+from appium import webdriver
+from appium.options.ios import XCUITestOptions
+from selenium.webdriver.common.by import By
+
+URL = "https://chat.deh.deeppavlov.ai/"
+FIX_CSS = """@media (hover: none) and (pointer: coarse) {
+  :is(.m1d-app, .m1d-home-modal, .auth-page, .m1-diagnostics-shell) :is(input:not([type="checkbox"]), select, textarea) { font-size: 16px; }
+  .m1d-composer-tools-group { flex-wrap: nowrap; }
+  .m1d-text-control { flex-shrink: 1; }
+  .m1d-text-control select { max-width: 100%; }
+}"""
+MEASURE = """
+const q = (s) => document.querySelector(s), vv = window.visualViewport;
+const box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom), Math.round(b.left), Math.round(b.right)]; };
+const f = q('#project-message') || q('#home-message');
+return {scale: +vv.scale.toFixed(3), vv: [Math.round(vv.width), Math.round(vv.height)], off: [Math.round(vv.offsetLeft), Math.round(vv.offsetTop)],
+  inner: [innerWidth, innerHeight], scrollY: Math.round(scrollY), docH: document.documentElement.scrollHeight,
+  hosted: getComputedStyle(document.documentElement).getPropertyValue('--m1-hosted-height').trim(),
+  font: f && getComputedStyle(f).fontSize, field: box(f), app: box(q('.m1d-app')), send: box(q('[aria-label="Отправить запрос"]')),
+  list: q('.m1d-chat-scroll') ? q('.m1d-chat-scroll').clientHeight : null,
+  active: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : null};
+"""
+OPEN_CHAT = """
+const click = (e) => { if (e) e.click(); return !!e; };
+const byLabel = (re) => [...document.querySelectorAll('button[aria-label]')].find((b) => re.test(b.getAttribute('aria-label')));
+switch (arguments[0]) {
+  case 'project': return click(document.querySelector('.m1d-sidebar button.m1d-project-label'));
+  case 'menu': return click(byLabel(/^Открыть меню$/));
+  case 'expand': return click(byLabel(/^Развернуть проект/));
+  case 'row': return click(document.querySelector('button.m1d-project-row'));
+  case 'close': return document.querySelector('.m1d-sidebar--mobile-open') ? click(byLabel(/^Закрыть меню$/)) : false;
+}
+"""
+
+
+def simulator() -> tuple[str, str, str]:
+    """Newest iOS runtime and an iPhone on it."""
+    devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+    runtimes = sorted((r for r in devices if "iOS" in r and any(d["name"].startswith("iPhone") for d in devices[r])),
+                      key=lambda r: [int(x) for x in r.rsplit("iOS-", 1)[1].split("-")])
+    runtime = runtimes[-1]
+    phones = [d for d in devices[runtime] if d["name"].startswith("iPhone") and "Pro" not in d["name"] and "Plus" not in d["name"]]
+    phone = (phones or [d for d in devices[runtime] if d["name"].startswith("iPhone")])[0]
+    return phone["udid"], phone["name"], runtime.rsplit("iOS-", 1)[1].replace("-", ".")
+
+
+class Run:
+    def __init__(self, out: pathlib.Path, driver: webdriver.Remote):
+        self.out, self.driver, self.rows = out, driver, []
+
+    def measure(self, name: str, shot: bool = True) -> dict:
+        row = {"step": name, **self.driver.execute_script(MEASURE)}
+        if shot:
+            self.driver.get_screenshot_as_file(str(self.out / f"{len(self.rows):02d}-{name}.png"))
+        self.rows.append(row)
+        print(name, json.dumps({k: row[k] for k in ("scale", "vv", "off", "hosted", "font", "field", "app")}), flush=True)
+        return row
+
+    def wait_for(self, selector: str, timeout: float = 90) -> None:
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.driver.execute_script("return !!document.querySelector(arguments[0])", selector):
+                return
+            time.sleep(1)
+        raise RuntimeError(f"{selector} did not appear")
+
+    def load(self, fix: bool) -> None:
+        self.driver.get(URL)
+        self.wait_for("#home-message")
+        time.sleep(3)
+        if fix:
+            self.driver.execute_script("const s = document.createElement('style'); s.textContent = arguments[0]; document.head.append(s);", FIX_CSS)
+            time.sleep(1)
+
+    def tap(self, selector: str) -> None:
+        self.driver.find_element(By.CSS_SELECTOR, selector).click()
+        time.sleep(3)
+
+    def blur(self) -> None:
+        self.driver.execute_script("document.activeElement && document.activeElement.blur()")
+        time.sleep(3)
+
+    def open_chat(self) -> bool:
+        for step, pause in (("project", 3), ("menu", 2), ("expand", 2), ("row", 5), ("close", 2)):
+            done = self.driver.execute_script(OPEN_CHAT, step)
+            if step == "row" and not done:
+                return False
+            time.sleep(pause if done else 0.5)
+        return self.driver.execute_script("return !!document.querySelector('#project-message')")
+
+    def variant(self, tag: str) -> None:
+        fix = tag == "fix"
+        self.load(fix)
+        self.measure(f"{tag}-home")
+        self.tap("#home-message")
+        self.measure(f"{tag}-home-focus")
+        self.blur()
+        self.measure(f"{tag}-home-blur")
+        self.load(fix)
+        self.tap(".m1d-text-control select")
+        self.measure(f"{tag}-select-open")
+        self.load(fix)
+        if not self.open_chat():
+            print(f"{tag}: no saved chat to open", flush=True)
+            return
+        if fix:
+            self.driver.execute_script("const s = document.createElement('style'); s.textContent = arguments[0]; document.head.append(s);", FIX_CSS)
+            time.sleep(1)
+        self.measure(f"{tag}-chat")
+        self.tap("#project-message")
+        self.measure(f"{tag}-chat-focus")
+        time.sleep(5)
+        self.measure(f"{tag}-chat-focus-5s")
+        self.blur()
+        self.measure(f"{tag}-chat-blur")
+
+
+def main() -> int:
+    out = pathlib.Path(sys.argv[1])
+    out.mkdir(parents=True, exist_ok=True)
+    auth = json.loads(os.environ.pop("QA_AUTH"))
+    udid, name, version = simulator()
+    print("simulator", name, version, flush=True)
+    options = XCUITestOptions()
+    options.browser_name = "Safari"
+    options.udid, options.device_name, options.platform_version = udid, name, version
+    options.set_capability("appium:nativeWebTap", True)
+    options.set_capability("appium:connectHardwareKeyboard", False)
+    options.set_capability("appium:wdaLaunchTimeout", 600_000)
+    options.set_capability("appium:simulatorStartupTimeout", 600_000)
+    options.set_capability("appium:newCommandTimeout", 600)
+    driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
+    run = Run(out, driver)
+    try:
+        driver.get(URL)
+        end = time.time() + 90
+        while time.time() < end and not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
+            time.sleep(1)
+        if driver.execute_script("return !!document.querySelector('#username')"):
+            driver.execute_script(
+                "document.querySelector('#username').value = arguments[0]; document.querySelector('#password').value = arguments[1];"
+                " (document.querySelector('#kc-form-login') || document.forms[0]).submit();", auth["username"], auth["password"])
+        run.wait_for("#home-message")
+        print("signed in", flush=True)
+        for tag in ("stage", "fix"):
+            try:
+                run.variant(tag)
+            except Exception as error:  # keep the other variant
+                print(f"{tag} failed: {type(error).__name__}", flush=True)
+                (out / f"{tag}-error.txt").write_text(repr(error))
+    finally:
+        (out / "measure.json").write_text(json.dumps(run.rows, ensure_ascii=False, indent=1))
+        driver.quit()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

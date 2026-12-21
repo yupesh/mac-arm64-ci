@@ -1,0 +1,59 @@
+name: ios-safari
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: runner image
+        default: macos-15
+
+permissions:
+  contents: read
+concurrency:
+  group: mac-arm64
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Appium
+        run: |
+          npm i -g appium >/dev/null 2>&1
+          appium driver install xcuitest >/dev/null 2>&1
+          python -m pip install -q Appium-Python-Client
+          appium --version
+          xcodebuild -version
+          xcrun simctl list runtimes | grep iOS
+      - name: Safari on the iPhone simulator
+        env:
+          QA_AUTH: ${{ secrets.QA_AUTH }}
+        run: |
+          umask 077
+          test -n "$QA_AUTH" || { echo 'Missing QA login'; exit 1; }
+          mkdir -p logs/ios
+          appium --log-no-colors >logs/ios/appium.log 2>&1 &
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:4723/status >/dev/null && break; sleep 1; done
+          python ios_safari.py logs/ios
+      - name: Encrypt logs
+        if: ${{ !cancelled() }}
+        run: |
+          command -v age >/dev/null || brew install -q age >/dev/null
+          tar czf - logs | age -r "$(cat logs.recipient)" -o "$RUNNER_TEMP/ios-safari.tgz.age"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: ios-safari-${{ github.run_id }}
+          path: ${{ runner.temp }}/ios-safari.tgz.age
+          if-no-files-found: ignore
+          retention-days: 7
