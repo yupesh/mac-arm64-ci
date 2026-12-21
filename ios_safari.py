@@ -446,6 +446,25 @@ class Run:
         print(f"{tag} answer after {info['seconds']} s:", json.dumps(info, ensure_ascii=False)[:900], flush=True)
         return info
 
+    def typing(self, tag: str) -> None:
+        """Text typed by WebDriver into the home field and the chat field, three times each, against what was sent."""
+        text = "acc: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой."
+        for field in ("#home-message", "#project-message"):
+            if not self.fresh(tag):
+                return
+            if field == "#home-message":
+                self.load(False)
+                self.driver.execute_script(HOOKS)
+            for n in range(3):
+                self.driver.execute_script("const e = document.querySelector(arguments[0]); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true}));", field)
+                self.tap(field)
+                self.driver.find_element(By.CSS_SELECTOR, field).send_keys(text)
+                time.sleep(2)
+                value = self.driver.execute_script("return document.querySelector(arguments[0]).value", field)
+                self.rows.append({"step": f"{tag}-typing", "field": field, "n": n, "same": value == text, "value": value})
+                print(f"{tag} typing {field} {n}: same={value == text} {value!r}", flush=True)
+                self.dismiss_native("Done")
+
     def acceptance(self, tag: str) -> None:
         """README: on the phone pick a single file and send a message with the keyboard open (a real quick chat, kept for the next device)."""
         self.swap(tag)
@@ -471,7 +490,11 @@ class Run:
         self.driver.find_element(By.CSS_SELECTOR, "#project-message").send_keys(
             f"{mark}: выполни ls -l в корне проекта и перечисли файлы с размерами, затем создай файл phone-ok.txt с одной строкой {mark}.")
         time.sleep(1)
-        self.measure(f"{tag}-kb-typed")
+        row = self.measure(f"{tag}-kb-typed")
+        if row["header"] and row["header"][1] <= 0:
+            print(f"{tag}: header with Файлы above the screen with the keyboard open, Done first", flush=True)
+            self.dismiss_native("Done")
+            self.measure(f"{tag}-kb-hidden-done")
         self.click('[aria-label="Файлы"]')
         time.sleep(1)
         self.measure(f"{tag}-kb-panel")
@@ -602,6 +625,10 @@ def main() -> int:
                 if tag.endswith("-rk"):
                     run.recheck(tag)
                 elif tag.endswith("-acc"):
+                    try:
+                        run.typing(tag)
+                    except Exception as error:  # the acceptance path still runs
+                        print(f"{tag} typing failed: {type(error).__name__}", flush=True)
                     run.acceptance(tag)
                 elif tag.startswith(("build", "site")):
                     run.paths(tag)
