@@ -475,7 +475,12 @@ class Run:
         self.driver.switch_to.context("NATIVE_APP")
         try:
             views = self.driver.find_elements("-ios predicate string", "type IN {'XCUIElementTypeTextView', 'XCUIElementTypeTextField'}")
-            focused = [v for v in views if v.get_attribute("hasKeyboardFocus") in ("true", "1")]
+            def focus(view) -> bool:
+                try:
+                    return view.get_attribute("focused") in ("true", "1")
+                except Exception:
+                    return False
+            focused = [v for v in views if focus(v)]
             print(f"native text views: {len(views)}, focused: {len(focused)}", flush=True)
             if not views:
                 (self.out / f"textviews-{int(time.time())}.xml").write_text(self.driver.page_source)
