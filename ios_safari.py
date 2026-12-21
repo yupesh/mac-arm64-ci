@@ -303,7 +303,7 @@ class Run:
         web = self.driver.current_context
         self.driver.switch_to.context("NATIVE_APP")
         try:
-            cells = self.driver.find_elements("-ios predicate string", "type == 'XCUIElementTypeImage' AND name BEGINSWITH 'Photo'")
+            cells = self.driver.find_elements("-ios predicate string", "type == 'XCUIElementTypeImage' AND name == 'PXGGridLayout-Info'")
             print(f"{tag} library photos: {len(cells)}", flush=True)
             for cell in cells[:2]:
                 cell.click()
@@ -316,6 +316,7 @@ class Run:
         self.native(("Add", "Добавить"), f"{tag}-picker-add")
         time.sleep(4)
         self.measure(f"{tag}-picked")
+        self.dismiss_native("Cancel")  # the picker, if Add did not close it
 
     def fresh(self, tag: str) -> bool:
         """Reload into the saved chat (a reload also drops the zoom of an earlier field) and block sends and uploads."""
@@ -370,6 +371,13 @@ class Run:
         for key in ("w",):
             self.native((key, key.upper()), f"{tag}-keys2")
         self.measure(f"{tag}-rk-more")
+        self.driver.execute_script("const e = document.querySelector('#project-message'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {bubbles: true})); window.__qaKeys.length = 0; window.__qaSent.length = 0;")
+        for key in ("w", "space", "space"):  # a double space types ". " and turns the shift on
+            self.native((key, key.upper()), f"{tag}-keys3")
+        self.measure(f"{tag}-rk-period")
+        self.native(("Return", "return"), f"{tag}-keyboard3")
+        time.sleep(2)
+        self.measure(f"{tag}-rk-period-return")
 
     def to_bottom(self) -> None:
         self.driver.execute_script("const s = document.querySelector('.m1d-chat-scroll'); if (s) s.scrollTop = s.scrollHeight;")
