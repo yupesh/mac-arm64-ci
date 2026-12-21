@@ -45,6 +45,11 @@ VARIANTS = {
     "fixed": (FIX_CSS + " .m1d-app { position: fixed; inset: 0 0 auto 0; }",
               SYNC + " const move = () => { if (app()) app().style.transform = `translateY(${vv.offsetTop}px)`; };"
               " vv.addEventListener('resize', move); vv.addEventListener('scroll', move);"),
+    "guard": ("", SYNC + " const fix = () => { if (document.querySelector('.m1d-app') && Math.abs(vv.scale - 1) < 0.01 && window.scrollY) window.scrollTo(0, 0); };"
+              " window.addEventListener('scroll', fix); vv.addEventListener('scroll', fix); vv.addEventListener('resize', fix);"),
+    "follow": ("@media (max-width: 830px), (max-width: 1100px) and (pointer: coarse) { .m1d-app { position: fixed; inset: var(--qa-top, 0px) 0 auto 0; } }",
+               SYNC + " const move = () => { if (Math.abs(vv.scale - 1) < 0.01) document.documentElement.style.setProperty('--qa-top', vv.offsetTop + 'px'); };"
+               " vv.addEventListener('resize', move); vv.addEventListener('scroll', move);"),
     "lock": (FIX_CSS + " html, body { height: 100%; min-height: 0; overflow: hidden; }",
              SYNC + " vv.addEventListener('resize', () => { if (Math.abs(vv.scale - 1) < 0.01) window.scrollTo(0, 0); });"),
 }
@@ -98,10 +103,14 @@ class Run:
             time.sleep(1)
         raise RuntimeError(f"{selector} did not appear")
 
+    extra = ""
+
     def load(self, fix: bool) -> None:
         self.driver.get(URL)
         self.wait_for("#home-message")
         time.sleep(3)
+        if self.extra:
+            self.inject(self.extra)
         if fix:
             self.driver.execute_script("const s = document.createElement('style'); s.textContent = arguments[0]; document.head.append(s);", FIX_CSS)
             time.sleep(1)
@@ -138,7 +147,7 @@ class Run:
     def swap(self, tag: str) -> None:
         """build — the page and assets come from the branch build through site_proxy.py; site — the real server."""
         flag = pathlib.Path(os.environ["SWAP_FLAG"])
-        if tag == "build":
+        if tag.startswith("build"):
             flag.touch()
         else:
             flag.unlink(missing_ok=True)
@@ -161,6 +170,7 @@ class Run:
     def paths(self, tag: str) -> None:
         """Every keyboard path the BG-0516/BG-0517 fix touches: home, new project dialog, chat (type, Done, tap out), mode select."""
         self.swap(tag)
+        self.extra = tag.partition("+")[2].rstrip("0123456789")
         self.load(False)
         self.measure(f"{tag}-home")
         self.tap("#home-message")
@@ -247,7 +257,7 @@ def main() -> int:
     try:
         tags = os.environ.get("VARIANTS", "stage,fix").split(",")
         if os.environ.get("SWAP_FLAG"):
-            for tag in tags:
+            for tag in (t for t in tags if t in ("build", "site")):
                 try:
                     run.registration(tag)
                 except Exception as error:
@@ -274,7 +284,7 @@ def main() -> int:
         run.dismiss_native("Not Now")
         for tag in tags:
             try:
-                run.paths(tag) if tag in ("build", "site") else run.variant(tag)
+                run.paths(tag) if tag.startswith(("build", "site")) else run.variant(tag)
             except Exception as error:  # keep the other variant
                 print(f"{tag} failed: {type(error).__name__}", flush=True)
                 (out / f"{tag}-error.txt").write_text(repr(error))
