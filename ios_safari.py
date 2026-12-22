@@ -1006,14 +1006,16 @@ class Run:
             "const e = document.querySelector('#project-message'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, arguments[0]);"
             " e.dispatchEvent(new Event('input', {bubbles: true}));", f"Выполни команду: sleep 45; echo $((40+2))ГОТОВО{n} — и напиши её вывод.")
         time.sleep(1)
-        send = self.visible('[aria-label="Отправить запрос"]')
-        if not send:
-            print(f"{name}: no visible send button", flush=True)
-            return
-        self.click(f"#{send}")
+        # The page stays zoomed after the first message (BG-0516), so a native tap misses the button; sending is not what this path checks.
+        sent = self.driver.execute_script(
+            "const b = [...document.querySelectorAll('[aria-label=\"Отправить запрос\"]')].find((x) => x.offsetParent && !x.disabled); if (b) b.click(); return !!b;")
         end = time.time() + 60
         while time.time() < end and not self.look(marker)["busy"]:
             time.sleep(1)
+        if not self.look(marker)["busy"]:
+            print(f"{name}: turn did not start, send pressed {sent}", flush=True)
+            self.driver.get_screenshot_as_file(str(self.out / f"{name}-nostart.png"))
+            return
         time.sleep(8)
         start = self.look(marker)
         self.driver.get_screenshot_as_file(str(self.out / f"{name}-before.png"))
