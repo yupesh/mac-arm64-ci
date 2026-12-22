@@ -170,6 +170,11 @@ return JSON.stringify({done: answers.some((t) => t.includes(arguments[0])), busy
   chat: !!document.querySelector('#project-message'), path: location.pathname, now: Date.now(), life: !!window.__qaLife,
   alerts: [...document.querySelectorAll('[role=alert], .error-banner')].map((e) => e.innerText.trim().slice(0, 160)), tail: (answers.pop() || '').slice(-160)});
 """
+BACK = """
+const box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)]; }, vv = visualViewport, q = (s) => document.querySelector(s);
+return JSON.stringify({y: Math.round(scrollY), vv: [Math.round(vv.height), Math.round(vv.offsetTop), +vv.scale.toFixed(2)], inner: innerHeight, docH: document.documentElement.scrollHeight,
+  app: box(q('.m1d-app')), menu: box(q('.m1d-mobile-menu')), auth: box(q('.auth-page')), field: box(q('#project-message') || q('#home-message')), path: location.pathname, same: !!window.__qaPage});
+"""
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
 if (b) b.click();
@@ -968,6 +973,53 @@ class Run:
             print(json.dumps(row, ensure_ascii=False), flush=True)
             self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{turn}.png"))
 
+    def watch_back(self, name: str, seconds: float = 8) -> dict:
+        """Position of the page after Back until it settles: every change, then a screenshot."""
+        start, seen = time.time(), []
+        while time.time() - start < seconds:
+            try:
+                now = json.loads(self.driver.execute_script(BACK))
+            except Exception as error:
+                now = {"error": type(error).__name__}
+            if not seen or seen[-1][1] != now:
+                seen.append([round(time.time() - start, 1), now])
+            time.sleep(0.2)
+        self.driver.get_screenshot_as_file(str(self.out / f"{name}.png"))
+        row = {"step": name, "seen": seen}
+        self.rows.append(row)
+        print(name, json.dumps(seen, ensure_ascii=False), flush=True)
+        return seen[-1][1]
+
+    def drag(self, top: int) -> None:
+        """A real finger pulls the page down by 150 points, starting at this height of the screen."""
+        self.driver.execute_script("mobile: dragFromToForDuration", {"duration": 0.5, "fromX": 100, "fromY": top, "toX": 100, "toY": top + 150})
+        time.sleep(2)
+
+    def backs(self, tag: str) -> None:
+        """Back from another site into a saved chat and the home page, by Safari's button and by history: the header must stay on screen."""
+        self.swap(tag)
+        for n, (page, way) in enumerate((("chat", "button"), ("chat", "history"), ("home", "button"), ("chat", "button"), ("chat", "history"))):
+            name = f"{tag}-{n}-{page}-{way}"
+            try:
+                self.load(False)
+                if page == "chat" and not self.open_chat():
+                    print(f"{name}: no saved chat to open", flush=True)
+                    continue
+                self.driver.execute_script("window.__qaPage = 1")
+                print(name, "before", self.driver.execute_script(BACK), flush=True)
+                self.driver.get("https://example.org/")
+                time.sleep(2)
+                if way == "history" or not self.native(("BackButton", "Back"), f"{name}-tree"):
+                    self.driver.back()
+                last = self.watch_back(name)
+                if last.get("y"):  # does a finger bring the header back: on the messages, on the chat header
+                    for step in (400, 85):
+                        self.drag(step)
+                        print(name, "after drag from", step, self.driver.execute_script(BACK), flush=True)
+                        self.driver.get_screenshot_as_file(str(self.out / f"{name}-drag{step}.png"))
+            except Exception as error:
+                print(f"{name} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+
     def look(self, marker: str) -> dict:
         return json.loads(self.driver.execute_script(LOOK, marker))
 
@@ -1170,6 +1222,8 @@ def main() -> int:
                     run.context_items(tag)
                 elif tag.endswith("-away"):
                     run.away(tag)
+                elif tag.endswith("-back"):
+                    run.backs(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
                 elif tag.endswith("-menu"):
