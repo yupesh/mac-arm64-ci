@@ -886,6 +886,41 @@ class Run:
                 break
         self.driver.execute_script(OPEN_CHAT, "close")
 
+    def context_items(self, tag: str) -> None:
+        """BG-0520: the last item of the project and session menus is on screen and a native tap on it opens the delete dialog (cancelled)."""
+        self.swap(tag)
+        for turn in ("PORTRAIT", "LANDSCAPE"):
+            self.driver.orientation = turn
+            for label, last in (("Меню проекта:", "Удалить проект"), ("Меню сессии:", "Удалить сессию")):
+                self.load(False)
+                self.driver.execute_script(OPEN_CHAT, "project")
+                time.sleep(3)
+                if not self.driver.execute_script("return !!document.querySelector('.m1d-sidebar--mobile-open')"):
+                    self.driver.execute_script(OPEN_CHAT, "menu")
+                    time.sleep(2)
+                fold = self.visible('[aria-label^="Развернуть проект:"]')
+                if not self.visible(f'[aria-label^="{label}"]') and fold:
+                    self.click(f"#{fold}")
+                trigger = self.visible(f'[aria-label^="{label}"]')
+                name = f"{tag}-{turn[:4].lower()}-{'project' if 'проекта' in label else 'session'}"
+                row = {"step": name, "trigger": trigger}
+                if trigger:
+                    self.click(f"#{trigger}")
+                    row |= self.popover()
+                    row["last"] = self.driver.execute_script(
+                        "const e = [...document.querySelectorAll('.m1-popover-menu:popover-open button')].find((x) => x.textContent.trim() === arguments[0]); if (!e) return null;"
+                        " e.id = 'qa-last'; const g = document.createRange(); g.selectNodeContents(e); const r = g.getBoundingClientRect();"
+                        " return [Math.round(r.top), Math.round(r.bottom), r.bottom <= innerHeight];", last)
+                    self.driver.get_screenshot_as_file(str(self.out / f"{name}.png"))
+                    if row["last"] and row["last"][2]:
+                        self.click("#qa-last")
+                        row["dialog"] = self.driver.execute_script("const d = document.querySelector('dialog[open]'); return d && d.getAttribute('aria-label');")
+                        self.driver.get_screenshot_as_file(str(self.out / f"{name}-dialog.png"))
+                        self.driver.execute_script("const b = [...document.querySelectorAll('dialog[open] button')].find((x) => x.textContent.trim() === 'Отмена'); if (b) b.click();")
+                self.rows.append(row)
+                print(name, json.dumps(row, ensure_ascii=False), flush=True)
+        self.driver.orientation = "PORTRAIT"
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -976,6 +1011,8 @@ def main() -> int:
                     run.header(tag)
                 elif tag.endswith("-dl"):
                     run.downloads(tag)
+                elif tag.endswith("-ctx"):
+                    run.context_items(tag)
                 elif tag.endswith("-menu"):
                     run.menus(tag)
                 elif tag.startswith(("build", "site")):
