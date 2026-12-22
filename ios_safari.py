@@ -154,6 +154,16 @@ if (!window.__qaLife) {
   };
 }
 """
+POST_FILL = """
+const e = document.querySelector(arguments[0]);
+Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, arguments[1]);
+e.dispatchEvent(new Event('input', {bubbles: true}));
+"""
+POST_SEND = """
+const b = [...document.querySelectorAll('[aria-label="Отправить запрос"]')].find((x) => x.offsetParent && !x.disabled);
+if (b) b.click();
+return !!b;
+"""
 LOOK = """
 const answers = [...document.querySelectorAll('.m1d-assistant-message')].map((e) => e.innerText);
 return JSON.stringify({done: answers.some((t) => t.includes(arguments[0])), busy: !!document.querySelector('[aria-label="Остановить запуск"]'),
@@ -977,11 +987,14 @@ class Run:
         mark = f"away-{int(time.time()) % 100000:05d}"
         quick = []
         try:
-            if not self.send(tag, "#home-message", f"{mark}: ответь одним словом РАЗ."):
-                return
+            print(f"{tag} first message sent {self.post('#home-message', f'{mark}: ответь одним словом РАЗ.')}", flush=True)
+            try:
+                self.wait_for("#project-message", 60)
+            finally:
+                quick = [ref for ref in json.loads(self.state())["tmp"] if ref not in before]
+                print(f"{tag} quick chat {quick}", flush=True)
+                self.driver.get_screenshot_as_file(str(self.out / f"{tag}-first.png"))
             self.turn(f"{tag}-first")
-            quick = [ref for ref in json.loads(self.state())["tmp"] if ref not in before]
-            print(f"{tag} quick chat {quick}", flush=True)
             for n, (leg, seconds) in enumerate((("home", 90), ("lock", 90), ("cut", 90), ("cutlate", 90), ("back", 75))):
                 try:
                     self.leg(f"{tag}-{leg}", leg, seconds, n)
@@ -999,16 +1012,16 @@ class Run:
                     ".then((r) => r.text()).then((t) => done(t.slice(0, 120)), (e) => done(String(e)));", ref)
                 print(f"{tag} cleanup {ref}: {done}", flush=True)
 
+    def post(self, selector: str, text: str) -> bool:
+        """Fill the field and press send from the page: WebDriver typing loses characters in the React field, and a native tap misses the button on a zoomed page (BG-0516)."""
+        self.driver.execute_script(POST_FILL, selector, text)
+        time.sleep(1)
+        return self.driver.execute_script(POST_SEND)
+
     def leg(self, name: str, leg: str, seconds: int, n: int) -> None:
         marker = f"42ГОТОВО{n}"
         self.driver.execute_script(LIFE)
-        self.driver.execute_script(  # WebDriver typing loses characters in the React field
-            "const e = document.querySelector('#project-message'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, arguments[0]);"
-            " e.dispatchEvent(new Event('input', {bubbles: true}));", f"Выполни команду: sleep 45; echo $((40+2))ГОТОВО{n} — и напиши её вывод.")
-        time.sleep(1)
-        # The page stays zoomed after the first message (BG-0516), so a native tap misses the button; sending is not what this path checks.
-        sent = self.driver.execute_script(
-            "const b = [...document.querySelectorAll('[aria-label=\"Отправить запрос\"]')].find((x) => x.offsetParent && !x.disabled); if (b) b.click(); return !!b;")
+        sent = self.post("#project-message", f"Выполни команду: sleep 45; echo $((40+2))ГОТОВО{n} — и напиши её вывод.")
         end = time.time() + 60
         while time.time() < end and not self.look(marker)["busy"]:
             time.sleep(1)
