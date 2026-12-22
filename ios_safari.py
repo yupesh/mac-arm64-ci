@@ -843,6 +843,9 @@ class Run:
             print(name, json.dumps(row, ensure_ascii=False), flush=True)
             return row
         def drawer_menu(label: str) -> str | None:
+            if not self.driver.execute_script("return !!document.querySelector('[aria-label^=\"Меню проекта:\"]')"):
+                self.driver.execute_script(OPEN_CHAT, "project")  # project menus live in the Projects drawer, not on home
+                time.sleep(3)
             if not self.driver.execute_script("return !!document.querySelector('.m1d-sidebar--mobile-open')"):
                 self.driver.execute_script(OPEN_CHAT, "menu")
                 time.sleep(2)
