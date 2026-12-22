@@ -120,6 +120,25 @@ if (!window.__qaWatch) {
   document.addEventListener('cancel', (e) => { if (e.target && e.target.type === 'file') log('cancel'); }, true);
 }
 """
+ANCHOR = """
+if (!window.__qaAnchor) {
+  window.__qaAnchor = []; window.__qaAlive = Date.now();
+  const click = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    window.__qaAnchor.push([Math.round(performance.now()), this.download, String(this.href).split(':')[0], this.isConnected]);
+    return click.apply(this, arguments);
+  };
+}
+"""
+WIDE = """
+const d = document.documentElement, s = document.querySelector('.m1d-chat-scroll');
+const box = (e) => { const b = e.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.right)]; };
+const tables = [...document.querySelectorAll('.m1d-assistant-message table')].map((t) => ({table: box(t), sw: t.scrollWidth, parent: box(t.parentElement),
+  message: box(t.closest('.m1d-assistant-message')), cells: [...t.querySelectorAll('th, td')].slice(0, 10).map((c) => [Math.round(c.getBoundingClientRect().width), Math.round(c.getBoundingClientRect().height), c.textContent.slice(0, 24)])}));
+const pres = [...document.querySelectorAll('.m1d-assistant-message pre')].map((p) => ({pre: box(p), sw: p.scrollWidth, cw: p.clientWidth}));
+return JSON.stringify({docW: d.scrollWidth, bodyW: document.body.scrollWidth, inner: innerWidth, scrollX: Math.round(scrollX), vvLeft: Math.round(visualViewport.offsetLeft),
+  chat: s ? [s.scrollWidth, s.clientWidth] : null, tables, pres});
+"""
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
 if (b) b.click();
@@ -667,6 +686,127 @@ class Run:
             self.rows.append({"step": name, "buttons": buttons, "skills": opened})
         self.driver.orientation = "PORTRAIT"
 
+    def save_native(self, name: str) -> None:
+        """Safari's prompt after a page download: keep its tree and screenshot, tap Download; then whether the page stayed."""
+        time.sleep(3)
+        self.driver.get_screenshot_as_file(str(self.out / f"{name}-prompt.png"))
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            tree = self.driver.page_source
+            (self.out / f"{name}-prompt.xml").write_text(tree)
+            tapped = None
+            for label in ("Download", "Загрузить", "Скачать"):
+                found = self.driver.find_elements("accessibility id", label)
+                if found:
+                    found[0].click()
+                    tapped = label
+                    break
+        finally:
+            self.driver.switch_to.context(web)
+        time.sleep(4)
+        self.driver.get_screenshot_as_file(str(self.out / f"{name}-after.png"))
+        page = json.loads(self.driver.execute_script("return JSON.stringify({url: location.href, alive: window.__qaAlive || null, anchor: window.__qaAnchor || null,"
+                                                     " error: [...document.querySelectorAll('[role=alert], .m1d-message-error, .m1d-toast')].map((e) => e.innerText.slice(0, 200))})"))
+        row = {"step": f"{name}-download", "tapped": tapped, **page}
+        self.rows.append(row)
+        print(name, json.dumps(row, ensure_ascii=False)[:600], flush=True)
+
+    def downloaded(self, since: float) -> list:
+        """Files Safari saved in the simulator since the given time; copies go next to the logs."""
+        root = pathlib.Path.home() / "Library/Developer/CoreSimulator/Devices" / self.udid / "data"
+        found, keep = [], self.out / "downloads"
+        keep.mkdir(exist_ok=True)
+        for path in root.rglob("*"):
+            try:
+                if path.is_file() and path.stat().st_mtime >= since and "Download" in str(path.parent):
+                    found.append([str(path.relative_to(root)), path.stat().st_size])
+                    (keep / path.name).write_bytes(path.read_bytes())
+            except OSError:
+                continue
+        print("downloaded", json.dumps(found, ensure_ascii=False), flush=True)
+        self.rows.append({"step": "downloaded", "files": found})
+        return found
+
+    def send(self, tag: str, selector: str, text: str) -> bool:
+        self.tap(selector)
+        self.driver.find_element(By.CSS_SELECTOR, selector).send_keys(text)
+        time.sleep(1)
+        send = self.visible('[aria-label="Отправить запрос"]')
+        if not send:
+            self.dismiss_native("Done")
+            send = self.visible('[aria-label="Отправить запрос"]')
+        if not send:
+            print(f"{tag}: no visible send button", flush=True)
+            return False
+        self.click(f"#{send}")
+        return True
+
+    def downloads(self, tag: str) -> None:
+        """Long answers and downloads in a quick chat: a wide table and a long code line, a project file, the project archive, the full answer."""
+        since = time.time()
+        self.swap(tag)
+        self.load(False)
+        before = json.loads(self.state())["tmp"]
+        mark = f"dl-{int(time.time()) % 100000:05d}"
+        quick = []
+        try:
+            if not self.send(tag, "#home-message", f"{mark}: создай в корне проекта файл report.csv из пяти строк с заголовком. В ответе дай markdown-таблицу"
+                             " из 8 колонок и 6 строк, в ячейках длинные значения: полные пути файлов и URL без пробелов; после таблицы — блок кода с одной строкой из 200 символов."):
+                return
+            self.turn(f"{tag}-first", 400)
+            quick = [ref for ref in json.loads(self.state())["tmp"] if ref not in before]
+            print(f"{tag} quick chat {quick} mark {mark}", flush=True)
+            self.wait_for("#project-message", 30)
+            self.dismiss_native("Done")
+            self.driver.execute_script(ANCHOR)
+            for what in ("table", "pre"):
+                self.driver.execute_script("const e = [...document.querySelectorAll('.m1d-assistant-message ' + arguments[0])].pop(); if (e) e.scrollIntoView({block: 'center'});", what)
+                time.sleep(2)
+                self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{what}.png"))
+            wide = json.loads(self.driver.execute_script(WIDE))
+            self.rows.append({"step": f"{tag}-wide", **wide})
+            print(f"{tag} wide", json.dumps(wide, ensure_ascii=False)[:1500], flush=True)
+            self.click('[aria-label="Файлы"]')
+            time.sleep(3)
+            self.driver.get_screenshot_as_file(str(self.out / f"{tag}-files.png"))
+            listed = self.driver.execute_script("return [...document.querySelectorAll('[aria-label^=\"Скачать \"]')].map((b) => b.getAttribute('aria-label'))")
+            print(f"{tag} download buttons {listed}", flush=True)
+            file = next((x for x in listed if x.endswith("report.csv")), None) or next(iter(listed), None)
+            if file:
+                self.click(f'[aria-label="{file}"]')
+                self.save_native(f"{tag}-file")
+            for text in ("Скачать архив проекта", "Скачать архив"):
+                found = self.driver.find_elements(By.XPATH, f"//button[normalize-space()='{text}']")
+                if found:
+                    found[0].click()
+                    time.sleep(5)
+                    self.save_native(f"{tag}-archive")
+                    break
+            self.driver.execute_script("const b = document.querySelector('[aria-label=\"Закрыть: Файлы\"]'); if (b) b.click();")
+            time.sleep(2)
+            if self.send(tag, "#project-message", f"{mark}: Выведи ровно 1300 строк вида «строка N: контрольная фраза КФ-N», N от 1 до 1300, без пояснений до и после."):
+                self.turn(f"{tag}-long", 900)
+                self.dismiss_native("Done")
+                full = self.visible('[aria-label="Скачать answer.md"]')
+                self.measure(f"{tag}-long", shot=True)
+                if full:
+                    self.driver.execute_script("document.getElementById(arguments[0]).scrollIntoView({block: 'center'})", full)
+                    time.sleep(2)
+                    self.click(f"#{full}")
+                    self.save_native(f"{tag}-answer")
+                else:
+                    print(f"{tag}: no full answer button", flush=True)
+            self.downloaded(since)
+        finally:
+            for ref in quick:  # the account holds five projects with quick chats
+                self.driver.set_script_timeout(30)
+                done = self.driver.execute_async_script(
+                    "const done = arguments[arguments.length - 1]; fetch('/api/v1/session').then((r) => r.json()).then((s) => fetch('/api/v1/cloud', {method: 'POST',"
+                    " headers: {'Content-Type': 'application/json', 'X-M1-CSRF': s.csrf_token}, body: JSON.stringify({op: 'delete', project_id: arguments[0]})}))"
+                    ".then((r) => r.text()).then((t) => done(t.slice(0, 120)), (e) => done(String(e)));", ref)
+                print(f"{tag} cleanup {ref}: {done}", flush=True)
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -716,6 +856,7 @@ def main() -> int:
     options.set_capability("appium:webviewConnectTimeout", 120_000)
     driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
     run = Run(out, driver)
+    run.udid = udid
     try:
         tags = os.environ.get("VARIANTS", "stage,fix").split(",")
         if os.environ.get("SWAP_FLAG"):
@@ -754,6 +895,8 @@ def main() -> int:
                     run.acceptance(tag)
                 elif tag.endswith("-hdr"):
                     run.header(tag)
+                elif tag.endswith("-dl"):
+                    run.downloads(tag)
                 elif tag.startswith(("build", "site")):
                     run.paths(tag)
                 else:
