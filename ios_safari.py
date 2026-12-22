@@ -139,6 +139,27 @@ const pres = [...document.querySelectorAll('.m1d-assistant-message pre')].map((p
 return JSON.stringify({docW: d.scrollWidth, bodyW: document.body.scrollWidth, inner: innerWidth, scrollX: Math.round(scrollX), vvLeft: Math.round(visualViewport.offsetLeft),
   chat: s ? [s.scrollWidth, s.clientWidth] : null, tables, pres});
 """
+LIFE = """
+if (!window.__qaLife) {
+  window.__qaLife = []; let last = Date.now();
+  const log = (x) => window.__qaLife.push([Date.now(), x]);
+  setInterval(() => { const now = Date.now(); if (now - last > 3000) log(`gap ${Math.round((now - last) / 1000)} s`); last = now; }, 1000);
+  document.addEventListener('visibilitychange', () => log(document.visibilityState));
+  for (const name of ['pagehide', 'pageshow']) window.addEventListener(name, (e) => log(`${name} persisted=${e.persisted}`));
+  for (const name of ['online', 'offline']) window.addEventListener(name, () => log(name));
+  const f = window.fetch;
+  window.fetch = function (url) {
+    const u = String(url).split('?')[0];
+    return f.apply(this, arguments).then((r) => { log(`${r.status} ${u}`); return r; }, (e) => { log(`fail ${u} ${e.name}`); throw e; });
+  };
+}
+"""
+LOOK = """
+const answers = [...document.querySelectorAll('.m1d-assistant-message')].map((e) => e.innerText);
+return JSON.stringify({done: answers.some((t) => t.includes(arguments[0])), busy: !!document.querySelector('[aria-label="Остановить запуск"]'),
+  chat: !!document.querySelector('#project-message'), path: location.pathname, now: Date.now(), life: !!window.__qaLife,
+  alerts: [...document.querySelectorAll('[role=alert], .error-banner')].map((e) => e.innerText.trim().slice(0, 160)), tail: (answers.pop() || '').slice(-160)});
+"""
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
 if (b) b.click();
@@ -937,6 +958,109 @@ class Run:
             print(json.dumps(row, ensure_ascii=False), flush=True)
             self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{turn}.png"))
 
+    def look(self, marker: str) -> dict:
+        return json.loads(self.driver.execute_script(LOOK, marker))
+
+    def network(self, up: bool) -> None:
+        """Cut or restore the site for the whole runner: packets of open connections are reset, as when a phone loses its network."""
+        rules = "" if up else f"block return quick to {self.site}\nblock return quick from {self.site}\n"
+        done = subprocess.run(["sudo", "pfctl", "-d"] if up else ["sudo", "pfctl", "-ef", "-"], input=rules, text=True, capture_output=True)
+        code = subprocess.run(["curl", "-so", "/dev/null", "-m", "5", "-w", "%{http_code}", URL], capture_output=True, text=True).stdout
+        print(f"network {'up' if up else 'cut'}: pfctl {done.returncode}, site answers {code}", flush=True)
+
+    def away(self, tag: str) -> None:
+        """The phone leaves Safari in the middle of a turn (home screen, lock, lost network, another page and Back); the answer must show without a reload."""
+        self.site = subprocess.check_output(["dig", "+short", "chat.deh.deeppavlov.ai"], text=True).split()[-1]
+        self.swap(tag)
+        self.load(False)
+        before = json.loads(self.state())["tmp"]
+        mark = f"away-{int(time.time()) % 100000:05d}"
+        quick = []
+        try:
+            if not self.send(tag, "#home-message", f"{mark}: ответь одним словом РАЗ."):
+                return
+            self.turn(f"{tag}-first")
+            quick = [ref for ref in json.loads(self.state())["tmp"] if ref not in before]
+            print(f"{tag} quick chat {quick}", flush=True)
+            for n, (leg, seconds) in enumerate((("home", 90), ("lock", 90), ("cut", 90), ("cutlate", 90), ("back", 75))):
+                try:
+                    self.leg(f"{tag}-{leg}", leg, seconds, n)
+                except Exception as error:
+                    print(f"{tag}-{leg} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+                    self.network(True)
+                    self.driver.execute_script("mobile: activateApp", {"bundleId": "com.apple.mobilesafari"})
+        finally:
+            self.network(True)
+            for ref in quick:  # the account holds five projects with quick chats
+                self.driver.set_script_timeout(30)
+                done = self.driver.execute_async_script(
+                    "const done = arguments[arguments.length - 1]; fetch('/api/v1/session').then((r) => r.json()).then((s) => fetch('/api/v1/cloud', {method: 'POST',"
+                    " headers: {'Content-Type': 'application/json', 'X-M1-CSRF': s.csrf_token}, body: JSON.stringify({op: 'delete', project_id: arguments[0]})}))"
+                    ".then((r) => r.text()).then((t) => done(t.slice(0, 120)), (e) => done(String(e)));", ref)
+                print(f"{tag} cleanup {ref}: {done}", flush=True)
+
+    def leg(self, name: str, leg: str, seconds: int, n: int) -> None:
+        marker = f"42ГОТОВО{n}"
+        self.driver.execute_script(LIFE)
+        self.driver.execute_script(  # WebDriver typing loses characters in the React field
+            "const e = document.querySelector('#project-message'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, arguments[0]);"
+            " e.dispatchEvent(new Event('input', {bubbles: true}));", f"Выполни команду: sleep 45; echo $((40+2))ГОТОВО{n} — и напиши её вывод.")
+        time.sleep(1)
+        send = self.visible('[aria-label="Отправить запрос"]')
+        if not send:
+            print(f"{name}: no visible send button", flush=True)
+            return
+        self.click(f"#{send}")
+        end = time.time() + 60
+        while time.time() < end and not self.look(marker)["busy"]:
+            time.sleep(1)
+        time.sleep(8)
+        start = self.look(marker)
+        self.driver.get_screenshot_as_file(str(self.out / f"{name}-before.png"))
+        if leg == "lock":
+            self.driver.execute_script("mobile: lock")
+        elif leg == "back":
+            self.driver.get("https://example.org/")
+        else:
+            self.driver.execute_script("mobile: pressButton", {"name": "home"})
+        time.sleep(5)
+        if leg.startswith("cut"):
+            self.network(False)
+        time.sleep(seconds)
+        if leg == "cut":
+            self.network(True)
+        if leg == "lock":
+            self.driver.execute_script("mobile: unlock")
+        if leg == "back":
+            self.driver.back()
+        else:
+            self.driver.execute_script("mobile: activateApp", {"bundleId": "com.apple.mobilesafari"})
+        back, looks, restored = time.time(), [], leg != "cutlate"
+        while time.time() - back < 150:
+            try:
+                seen = self.look(marker)
+            except Exception as error:
+                seen = {"error": f"{type(error).__name__} {str(error)[:120]}"}
+            at = round(time.time() - back, 1)
+            if not looks or {k: v for k, v in looks[-1][1].items() if k != "now"} != {k: v for k, v in seen.items() if k != "now"}:
+                looks.append([at, seen])
+                self.driver.get_screenshot_as_file(str(self.out / f"{name}-{len(looks)}.png"))
+            if not restored and at > 20:
+                self.network(True)
+                restored = True
+            if seen.get("done") and not seen.get("busy") and restored:
+                break
+            time.sleep(1)
+        life = json.loads(self.driver.execute_script("return JSON.stringify(window.__qaLife || null)"))
+        row = {"step": name, "start": start, "seconds": round(time.time() - back, 1), "looks": looks, "life": life}
+        if not looks[-1][1].get("done"):
+            self.driver.refresh()
+            time.sleep(15)
+            row["reloaded"] = self.look(marker)
+            self.driver.get_screenshot_as_file(str(self.out / f"{name}-reloaded.png"))
+        self.rows.append(row)
+        print(name, json.dumps({**row, "life": (life or [])[-40:]}, ensure_ascii=False)[:3500], flush=True)
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -1029,6 +1153,8 @@ def main() -> int:
                     run.downloads(tag)
                 elif tag.endswith("-ctx"):
                     run.context_items(tag)
+                elif tag.endswith("-away"):
+                    run.away(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
                 elif tag.endswith("-menu"):
