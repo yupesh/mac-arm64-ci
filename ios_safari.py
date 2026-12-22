@@ -807,6 +807,82 @@ class Run:
                     ".then((r) => r.text()).then((t) => done(t.slice(0, 120)), (e) => done(String(e)));", ref)
                 print(f"{tag} cleanup {ref}: {done}", flush=True)
 
+    def popover(self) -> dict:
+        return json.loads(self.driver.execute_script(
+            "const m = document.querySelector('.m1-popover-menu:popover-open'); const b = m && m.getBoundingClientRect();"
+            " return JSON.stringify({open: !!m, box: b ? [Math.round(b.left), Math.round(b.top), Math.round(b.right), Math.round(b.bottom)] : null,"
+            " items: m ? [...m.querySelectorAll('button')].map((x) => x.textContent.trim()) : [], inner: [innerWidth, innerHeight], scale: +visualViewport.scale.toFixed(3),"
+            " drawer: !!document.querySelector('.m1d-sidebar--mobile-open'), field: !!document.querySelector('#project-message'),"
+            " focus: document.activeElement ? (document.activeElement.getAttribute('aria-label') || document.activeElement.tagName) : null})"))
+
+    def tap_outside(self) -> list | None:
+        """A native tap on a plain spot of the page (no control under it, outside the open menu), through a marker that lets taps pass."""
+        point = self.driver.execute_script(
+            "const busy = (e) => !e || e.closest('button, a, input, select, textarea, summary, label, [role=button], .m1-popover-menu');"
+            " for (let y = innerHeight - 80; y > 60; y -= 20) for (let x = 20; x < innerWidth - 20; x += 40) {"
+            "  if (!busy(document.elementFromPoint(x, y))) { const m = document.getElementById('qa-outside') || document.createElement('div'); m.id = 'qa-outside';"
+            "   m.style.cssText = `position:fixed;left:${x - 3}px;top:${y - 3}px;width:6px;height:6px;pointer-events:none;z-index:2147483647`; document.body.append(m);"
+            "   return [x, y, document.elementFromPoint(x, y).className.toString().slice(0, 60)]; } } return null;")
+        if point:
+            self.click("#qa-outside")
+            self.driver.execute_script("const m = document.getElementById('qa-outside'); if (m) m.remove();")
+        print("outside tap", point, flush=True)
+        return point
+
+    def menus(self, tag: str) -> None:
+        """Project and chat menus in the phone drawer: native popovers opened, dismissed by an outside tap, rename and new chat."""
+        self.swap(tag)
+        self.driver.orientation = "PORTRAIT"
+        self.load(False)
+        steps = []
+        def note(name: str) -> dict:
+            row = {"step": f"{tag}-{name}", **self.popover()}
+            self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{name}.png"))
+            self.rows.append(row)
+            steps.append(name)
+            print(name, json.dumps(row, ensure_ascii=False), flush=True)
+            return row
+        def drawer_menu(label: str) -> str | None:
+            if not self.driver.execute_script("return !!document.querySelector('.m1d-sidebar--mobile-open')"):
+                self.driver.execute_script(OPEN_CHAT, "menu")
+                time.sleep(2)
+            trigger = self.visible(f'[aria-label^="{label}"]')
+            if trigger:
+                self.click(f"#{trigger}")
+            return trigger
+        if not drawer_menu("Меню проекта:"):
+            print(f"{tag}: no project menu", flush=True)
+            return
+        row = note("project-menu")
+        self.tap_outside()
+        note("project-menu-outside")
+        if not self.popover()["open"]:
+            drawer_menu("Меню проекта:")
+        found = self.driver.find_elements(By.XPATH, "//div[contains(@class,'m1-popover-menu')]//button[normalize-space()='Изменить название']")
+        if found:
+            found[0].click()
+            time.sleep(3)
+            note("project-rename")
+            self.dismiss_native("Done")
+            self.driver.execute_script("const e = document.activeElement; if (e && e.tagName === 'INPUT') e.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));")
+            time.sleep(2)
+            note("project-rename-escape")
+        self.load(False)
+        drawer_menu("Меню проекта:")
+        found = self.driver.find_elements(By.XPATH, "//div[contains(@class,'m1-popover-menu')]//button[normalize-space()='Новый чат в проекте']")
+        if found:
+            found[0].click()
+            time.sleep(4)
+            note("project-new-chat")
+        self.load(False)
+        for label in ("Меню чата:", "Меню сессии:"):
+            if drawer_menu(label):
+                note(f"chat-menu-{label[5:9]}")
+                self.tap_outside()
+                note(f"chat-menu-{label[5:9]}-outside")
+                break
+        self.driver.execute_script(OPEN_CHAT, "close")
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -897,6 +973,8 @@ def main() -> int:
                     run.header(tag)
                 elif tag.endswith("-dl"):
                     run.downloads(tag)
+                elif tag.endswith("-menu"):
+                    run.menus(tag)
                 elif tag.startswith(("build", "site")):
                     run.paths(tag)
                 else:
