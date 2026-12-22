@@ -921,6 +921,22 @@ class Run:
                 print(name, json.dumps(row, ensure_ascii=False), flush=True)
         self.driver.orientation = "PORTRAIT"
 
+    def reloads(self, tag: str) -> None:
+        """Playwright WebKit crashes on the second reload of the Projects view; the same steps in Safari."""
+        self.swap(tag)
+        self.load(False)
+        for turn in range(1, 6):
+            self.driver.execute_script("window.__qaPage = 1")
+            self.driver.execute_script(OPEN_CHAT, "project")
+            time.sleep(2)
+            self.driver.refresh()
+            time.sleep(5)
+            row = {"step": f"{tag}-{turn}", **json.loads(self.driver.execute_script(
+                "return JSON.stringify({fresh: !window.__qaPage, path: location.pathname, root: document.getElementById('root')?.childElementCount ?? null, text: document.body.innerText.slice(0, 80)})"))}
+            self.rows.append(row)
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+            self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{turn}.png"))
+
     def inject(self, tag: str) -> None:
         css, js = VARIANTS[tag]
         self.driver.execute_script("if (!document.getElementById('qa-css')) { const s = document.createElement('style'); s.id = 'qa-css'; s.textContent = arguments[0]; document.head.append(s); }", css)
@@ -1013,6 +1029,8 @@ def main() -> int:
                     run.downloads(tag)
                 elif tag.endswith("-ctx"):
                     run.context_items(tag)
+                elif tag.endswith("-reload"):
+                    run.reloads(tag)
                 elif tag.endswith("-menu"):
                     run.menus(tag)
                 elif tag.startswith(("build", "site")):
