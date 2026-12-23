@@ -12,6 +12,7 @@ import zlib
 
 from appium import webdriver
 from appium.options.ios import XCUITestOptions
+from selenium.common.exceptions import UnexpectedAlertPresentException
 from selenium.webdriver.common.by import By
 
 URL = "https://chat.deh.deeppavlov.ai/"
@@ -1201,28 +1202,40 @@ class Run:
         raise RuntimeError(f"step {step}: no control")
 
     def sheet(self, name: str, seconds: float = 8) -> dict | None:
-        """The native window over the page, if one shows within this time; it is answered with the button that keeps the page."""
+        """The browser's window over the page, if one shows within this time; it is answered with the button that keeps the page.
+
+        For Appium it is plain buttons inside the web view, so it is told by their English labels: the site has Russian ones.
+        """
         web = self.driver.current_context
         self.driver.switch_to.context("NATIVE_APP")
         try:
             end = time.time() + seconds
             while time.time() < end:
-                found = self.driver.find_elements("-ios predicate string", "type == 'XCUIElementTypeAlert' OR type == 'XCUIElementTypeSheet'")
+                found = self.driver.find_elements("-ios predicate string", "type == 'XCUIElementTypeButton' AND (label IN {'Cancel', 'OK'} OR label BEGINSWITH 'Stay' OR label BEGINSWITH 'Leave')")
                 if found:
+                    buttons = {b.get_attribute("label"): b for b in found}
                     self.driver.get_screenshot_as_file(str(self.out / f"{name}-asks.png"))
-                    buttons = {b.get_attribute("label"): b for b in found[0].find_elements(By.CLASS_NAME, "XCUIElementTypeButton")}
-                    seen = {"label": found[0].get_attribute("label"), "buttons": list(buttons)}
-                    keep = next((b for label, b in buttons.items() if label and ("Stay" in label or "Cancel" in label)), None)
-                    if keep:
-                        keep.click()
-                        time.sleep(2)
-                    return seen
+                    (self.out / f"{name}-tree.xml").write_text(self.driver.page_source)
+                    keep = next((b for label, b in buttons.items() if label.startswith(("Stay", "Cancel"))), found[0])
+                    keep.click()
+                    time.sleep(2)
+                    return {"buttons": list(buttons)}
                 time.sleep(0.5)
             self.driver.get_screenshot_as_file(str(self.out / f"{name}-noask.png"))
             (self.out / f"{name}-tree.xml").write_text(self.driver.page_source)
-            return None
         finally:
             self.driver.switch_to.context(web)
+        return {"unknown window": True} if self.unstick() else None
+
+    def unstick(self) -> bool:
+        """Close a window of the browser that is still open: it blocks every later step."""
+        try:
+            self.driver.execute_script("return 1")
+            return False
+        except UnexpectedAlertPresentException:
+            self.driver.switch_to.alert.dismiss()
+            time.sleep(2)
+            return True
 
     def close_try(self, name: str, way: str, own: bool = False) -> dict:
         """Reload the page by Safari's own button or from a script and look whether Safari asks first."""
@@ -1284,6 +1297,7 @@ class Run:
                 except Exception as error:
                     print(f"{tag} {step.__name__} {args} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
                     self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{step.__name__}-failed.png"))
+                    print("a window was left open:", self.unstick(), flush=True)
         finally:
             for item in own():
                 print(f"{tag} cleanup", json.dumps(self.cloud(op="delete", project_id=item["project_id"]))[:120], flush=True)
