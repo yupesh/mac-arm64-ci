@@ -175,6 +175,57 @@ const box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); r
 return JSON.stringify({y: Math.round(scrollY), vv: [Math.round(vv.height), Math.round(vv.offsetTop), +vv.scale.toFixed(2)], inner: innerHeight, docH: document.documentElement.scrollHeight,
   app: box(q('.m1d-app')), menu: box(q('.m1d-mobile-menu')), auth: box(q('.auth-page')), field: box(q('#project-message') || q('#home-message')), path: location.pathname, same: !!window.__qaPage});
 """
+CLOSE_HOOK = """
+if (!window.__qaClose) {
+  const q = window.__qaClose = {puts: 0, free: null}, held = new Promise((r) => { q.free = r; }), f = window.fetch;
+  window.fetch = function (url, options) {
+    if (/hosted\\/upload/.test(String(url)) && options && options.method === 'PUT' && ++q.puts > 1) return held.then(() => f.apply(window, arguments));
+    return f.apply(this, arguments);
+  };
+  q.pick = (input, mark) => {
+    const files = new DataTransfer();
+    for (const n of [1, 2, 3]) files.items.add(new File([mark + n], `${mark}${n}.txt`, {type: 'text/plain'}));
+    input.files = files.files; input.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const click = HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click = function () { return this.type === 'file' ? q.pick(this, 'p') : click.apply(this, arguments); };
+}
+"""
+CLOSE_STEP = """
+const name = arguments[1], q = (s) => document.querySelector(s), press = (e) => { if (e) e.click(); return !!e; };
+const button = (root, re) => [...(root || document).querySelectorAll('button, [role=menuitem]')].find((b) => re.test(b.textContent.trim()));
+switch (arguments[0]) {
+  case 'dialog': return press(button(q('.m1d-hosted-actions'), /^Загрузить проект$/));
+  case 'fill': {
+    const e = q('dialog[open] input[data-initial-focus]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, name);
+    e.dispatchEvent(new Event('input', {bubbles: true}));
+    window.__qaClose.pick(q('dialog[open] input[type=file]'), 'd');
+    return true;
+  }
+  case 'submit': { const b = q('dialog[open] footer button[type=submit]'); if (!b || b.disabled) return null; b.id = 'qa-submit'; return '#qa-submit'; }
+  case 'menu': return press(q(`[aria-label="Меню проекта: ${name}"]`));
+  case 'chat': return press(button(q(':popover-open'), /Новый чат/));
+  case 'files': return !!q('.m1d-cloud-box') || press(q('.m1d-project-actions [aria-label="Файлы"]'));
+  case 'send': { const b = button(q('.m1d-cloud-box'), /^Загрузить файлы$/); if (!b) return null; b.id = 'qa-send'; return '#qa-send'; }
+}
+"""
+CLOSE_LISTEN = """
+localStorage.removeItem('qa-close'); window.__qaPage = 1;
+const log = (x) => localStorage.setItem('qa-close', JSON.stringify([...JSON.parse(localStorage.getItem('qa-close') || '[]'), x])), own = arguments[0];
+window.addEventListener('beforeunload', (e) => { const app = e.defaultPrevented; if (own) { e.preventDefault(); e.returnValue = 'qa'; } log(`beforeunload app=${app} own=${own}`); });
+window.addEventListener('pagehide', () => log('pagehide'));
+"""
+CLOSE_LOOK = """
+const text = (s) => { const e = document.querySelector(s); return e ? e.innerText.replace(/\\s+/g, ' ').slice(0, 260) : null; };
+return JSON.stringify({kept: !!window.__qaPage, log: JSON.parse(localStorage.getItem('qa-close') || '[]'), touched: navigator.userActivation ? navigator.userActivation.hasBeenActive : null,
+  puts: window.__qaClose ? window.__qaClose.puts : null, dialog: text('dialog[open]'), panel: text('.m1d-cloud-upload'), alerts: [...document.querySelectorAll('[role=alert]')].map((e) => e.innerText.slice(0, 160)), script: ([...document.scripts].map((x) => x.src).find((x) => /index-/.test(x)) || '').split('/').pop()});
+"""
+CLOUD = """
+const done = arguments[arguments.length - 1];
+fetch('/api/v1/session').then((r) => r.json()).then((s) => fetch('/api/v1/cloud', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-M1-CSRF': s.csrf_token}, body: arguments[0]}))
+  .then((r) => r.text()).then(done, (e) => done(JSON.stringify({error: String(e)})));
+"""
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
 if (b) b.click();
@@ -1135,6 +1186,127 @@ class Run:
             self.driver.execute_script("if (!window.__qa) { window.__qa = 1; " + js + " }")
         time.sleep(1)
 
+    def cloud(self, **request) -> dict:
+        self.driver.set_script_timeout(40)
+        return json.loads(self.driver.execute_async_script(CLOUD, json.dumps(request)))
+
+    def close_step(self, step: str, name: str = "", timeout: float = 25) -> str | bool:
+        """Repeat one page step until its control is there."""
+        end = time.time() + timeout
+        while time.time() < end:
+            if done := self.driver.execute_script(CLOSE_STEP, step, name):
+                time.sleep(1.5)
+                return done
+            time.sleep(1)
+        raise RuntimeError(f"step {step}: no control")
+
+    def sheet(self, name: str, seconds: float = 8) -> dict | None:
+        """The native window over the page, if one shows within this time; it is answered with the button that keeps the page."""
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            end = time.time() + seconds
+            while time.time() < end:
+                found = self.driver.find_elements("-ios predicate string", "type == 'XCUIElementTypeAlert' OR type == 'XCUIElementTypeSheet'")
+                if found:
+                    self.driver.get_screenshot_as_file(str(self.out / f"{name}-asks.png"))
+                    buttons = {b.get_attribute("label"): b for b in found[0].find_elements(By.CLASS_NAME, "XCUIElementTypeButton")}
+                    seen = {"label": found[0].get_attribute("label"), "buttons": list(buttons)}
+                    keep = next((b for label, b in buttons.items() if label and ("Stay" in label or "Cancel" in label)), None)
+                    if keep:
+                        keep.click()
+                        time.sleep(2)
+                    return seen
+                time.sleep(0.5)
+            self.driver.get_screenshot_as_file(str(self.out / f"{name}-noask.png"))
+            (self.out / f"{name}-tree.xml").write_text(self.driver.page_source)
+            return None
+        finally:
+            self.driver.switch_to.context(web)
+
+    def close_try(self, name: str, way: str, own: bool = False) -> dict:
+        """Reload the page by Safari's own button or from a script and look whether Safari asks first."""
+        self.driver.execute_script(CLOSE_LISTEN, own)
+        before = json.loads(self.driver.execute_script(CLOSE_LOOK))
+        pressed = True
+        if way == "button":
+            pressed = self.native(("ReloadButton",), f"{name}-toolbar")
+        else:
+            self.driver.execute_script("setTimeout(() => location.reload(), 0)")
+        asked = self.sheet(name)
+        time.sleep(3)
+        after = json.loads(self.driver.execute_script(CLOSE_LOOK))
+        row = {"step": name, "way": way, "pressed": pressed, "asked": asked, "before": before, "after": after}
+        self.rows.append(row)
+        print(name, json.dumps(row, ensure_ascii=False), flush=True)
+        return row
+
+    def closes(self, tag: str) -> None:
+        """BG-0537: reload during an upload. Controls first: the native window of confirm() is seen; a bare beforeunload handler of our own, no upload."""
+        self.swap(tag)
+        project = f"cs-{int(time.time()) % 1000000:06d}"
+        own = lambda: [p for p in self.cloud(op="list")["projects"] if p["name"] == project and not p.get("deleting")]
+        files = lambda: [e.get("name") or e.get("path") for p in own() for e in (lambda r: r.get("entries") or r.get("files") or [])(self.cloud(op="files", project_id=p["project_id"], path="", query=""))]
+
+        def dialog(way: str) -> None:
+            self.load(False)
+            self.driver.execute_script(CLOSE_HOOK)
+            self.close_step("dialog")
+            self.close_step("fill", project)
+            self.driver.find_element(By.CSS_SELECTOR, self.close_step("submit")).click()
+            self.running("dialog[open]")
+            self.finish(self.close_try(f"{tag}-dialog-{way}", way), files)
+
+        def panel(way: str) -> None:
+            self.load(False)
+            self.driver.execute_script(CLOSE_HOOK)
+            self.driver.execute_script(OPEN_CHAT, "project")
+            for step in ("menu", "chat", "files"):
+                self.close_step(step, project)
+            self.driver.find_element(By.CSS_SELECTOR, self.close_step("send")).click()
+            self.running(".m1d-cloud-upload")
+            self.finish(self.close_try(f"{tag}-panel-{way}", way), files)
+
+        def control() -> None:
+            self.load(False)
+            self.driver.execute_script("setTimeout(() => confirm('qa control'), 0)")
+            print(f"{tag} control confirm:", json.dumps(self.sheet(f"{tag}-confirm"), ensure_ascii=False), flush=True)
+            for way in ("button", "script"):
+                self.load(False)
+                self.tap("#home-message")
+                self.dismiss_native("Done")
+                self.close_try(f"{tag}-own-{way}", way, own=True)
+
+        try:
+            for step, args in ((control, ()), (dialog, ("button",)), (panel, ("button",)), (panel, ("script",))):
+                try:
+                    step(*args)
+                except Exception as error:
+                    print(f"{tag} {step.__name__} {args} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+                    self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{step.__name__}-failed.png"))
+        finally:
+            for item in own():
+                print(f"{tag} cleanup", json.dumps(self.cloud(op="delete", project_id=item["project_id"]))[:120], flush=True)
+
+    def running(self, selector: str) -> None:
+        """One file is up, the second is held."""
+        end = time.time() + 60
+        while time.time() < end:
+            if self.driver.execute_script("const e = document.querySelector(arguments[0]); return !!e && /1 из 3/.test(e.innerText) && window.__qaClose.puts > 1", selector):
+                return
+            time.sleep(1)
+        raise RuntimeError("the upload did not reach the second file")
+
+    def finish(self, row: dict, files) -> None:
+        """Files on the server; when the page stayed, the held upload is let go and must end."""
+        row["files"] = files()
+        if row["after"]["kept"]:
+            self.driver.execute_script("window.__qaClose.free()")
+            time.sleep(12)
+            row["let_go"], row["files_after"] = json.loads(self.driver.execute_script(CLOSE_LOOK)), files()
+        print(row["step"], "files", row["files"], "| after the page stayed", row.get("files_after"), flush=True)
+        self.driver.get_screenshot_as_file(str(self.out / f"{row['step']}-end.png"))
+
     def variant(self, tag: str) -> None:
         self.load(False)
         self.inject(tag)
@@ -1226,6 +1398,8 @@ def main() -> int:
                     run.backs(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
+                elif tag.endswith("-close"):
+                    run.closes(tag)
                 elif tag.endswith("-menu"):
                     run.menus(tag)
                 elif tag.startswith(("build", "site")):
