@@ -1580,17 +1580,25 @@ def main() -> int:
         driver.get(URL)
         run.wait_for("#username, #home-message, button, a")
         time.sleep(3)
-        if not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
-            driver.execute_script(SIGN_IN)
-            end = time.time() + 60
-            while time.time() < end and not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
-                if len(driver.window_handles) > 1:
-                    driver.switch_to.window(driver.window_handles[-1])
-                time.sleep(1)
-        if driver.execute_script("return !!document.querySelector('#username')"):
-            driver.execute_script(
-                "document.querySelector('#username').value = arguments[0]; document.querySelector('#password').value = arguments[1];"
-                " (document.querySelector('#kc-form-login') || document.forms[0]).submit();", auth["username"], auth["password"])
+        for attempt in range(3):  # one refused sign-in must not cost the whole run
+            if not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
+                driver.execute_script(SIGN_IN)
+                end = time.time() + 60
+                while time.time() < end and not driver.execute_script("return !!document.querySelector('#username, #home-message')"):
+                    if len(driver.window_handles) > 1:
+                        driver.switch_to.window(driver.window_handles[-1])
+                    time.sleep(1)
+            if driver.execute_script("return !!document.querySelector('#username')"):
+                driver.execute_script(
+                    "document.querySelector('#username').value = arguments[0]; document.querySelector('#password').value = arguments[1];"
+                    " (document.querySelector('#kc-form-login') || document.forms[0]).submit();", auth["username"], auth["password"])
+            try:
+                run.wait_for("#home-message", 60)
+                break
+            except RuntimeError:
+                print(f"sign-in {attempt + 1} refused:", driver.execute_script("return location.pathname + ' ' + (new URLSearchParams(location.search).get('error') || '')"), flush=True)
+                driver.get(URL)
+                time.sleep(5)
         run.wait_for("#home-message")
         print("signed in", flush=True)
         time.sleep(3)
