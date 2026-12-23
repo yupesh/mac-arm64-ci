@@ -1291,7 +1291,7 @@ class Run:
                 self.close_try(f"{tag}-own-{way}", way, own=True)
 
         try:
-            for step, args in ((control, ()), (dialog, ("button",)), (panel, ("button",)), (panel, ("script",))):
+            for step, args in ((control, ()), (dialog, ("button",)), (panel, ("button",))):
                 try:
                     step(*args)
                 except Exception as error:
@@ -1320,6 +1320,28 @@ class Run:
             row["let_go"], row["files_after"] = json.loads(self.driver.execute_script(CLOSE_LOOK)), files()
         print(row["step"], "files", row["files"], "| after the page stayed", row.get("files_after"), flush=True)
         self.driver.get_screenshot_as_file(str(self.out / f"{row['step']}-end.png"))
+        if not row["after"]["kept"]:
+            row["notice"] = self.notice(row["step"])
+            print(row["step"], "notice", json.dumps(row["notice"], ensure_ascii=False), flush=True)
+
+    def notice(self, name: str) -> dict:
+        """The notice after the reload: its text and place, then «Закрыть» by touch, then one more reload."""
+        find = "return [...document.querySelectorAll('[role=alert]')].find((e) => /прервалась/.test(e.innerText))"
+        shown = lambda: self.driver.execute_script(find + "?.innerText.replace(/\\s+/g, ' ') ?? null")
+        end = time.time() + 15
+        while time.time() < end and not shown():
+            time.sleep(1)
+        out = {"text": shown()}
+        self.driver.get_screenshot_as_file(str(self.out / f"{name}-notice.png"))
+        if out["text"]:
+            self.driver.execute_script(find + "?.querySelector('button')").click()
+            time.sleep(1)
+            out["closed"] = shown() is None
+            self.driver.refresh()
+            time.sleep(8)
+            out["after_reload"] = shown()
+            self.driver.get_screenshot_as_file(str(self.out / f"{name}-notice-closed.png"))
+        return out
 
     def variant(self, tag: str) -> None:
         self.load(False)
