@@ -248,6 +248,22 @@ for (const e of root.querySelectorAll('button, a, label, h1, h2, h3, p, span, st
     else if (x > 0 && x < innerWidth) { const top = document.elementFromPoint(x, y); if (top && !e.contains(top) && !top.contains(e) && !(e.labels && [...e.labels].some((l) => l.contains(top)))) out.add(`COVERED ${name(e)} ${at} by ${name(top)}`); }
   }
 }
+const lines = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+while (walk.nextNode()) {
+  const t = walk.currentNode, e = t.parentElement; if (!t.data.trim() || !e || e.closest('script, style, option, [inert], [aria-hidden=true]')) continue;
+  const s = getComputedStyle(e); if (s.visibility === 'hidden' || s.opacity === '0') continue;
+  const g = document.createRange(); g.selectNodeContents(t);
+  for (const r of g.getClientRects()) {
+    if (r.width < 3 || r.height < 3 || r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+    const x = Math.min(innerWidth - 2, Math.max(1, r.left + r.width / 2)), y = r.top + r.height / 2;
+    if (y > 0 && y < innerHeight && document.elementsFromPoint(x, y).includes(e)) lines.push({e, r, t: t.data.trim().slice(0, 30)});
+  }
+}
+for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
+  const a = lines[i], b = lines[j]; if (a.e === b.e || a.e.contains(b.e) || b.e.contains(a.e)) continue;
+  const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left), h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+  if (w > 4 && h > Math.min(a.r.height, b.r.height) * 0.35) out.add(`OVER "${a.t}" x "${b.t}" ${Math.round(w)}x${Math.round(h)}`);
+}
 const probe = document.createElement('span'); probe.textContent = 'Проба'; probe.style.cssText = 'position:absolute;font-size:14px;line-height:normal'; document.body.append(probe);
 const line = probe.getBoundingClientRect().height; probe.remove();
 return JSON.stringify({line: +line.toFixed(1), adjust: getComputedStyle(document.body).webkitTextSizeAdjust, dpr: devicePixelRatio, docW: document.documentElement.scrollWidth, path: location.pathname, root: name(root).slice(0, 60), found: [...out]});
@@ -1484,6 +1500,9 @@ class Run:
         """Large text of the phone's owner: the system text size at its maximum, then Safari's own text size at 150 % and 200 %, against 100 %."""
         self.swap(tag)
         self.driver.orientation = "PORTRAIT"
+        self.big_go("home")
+        if getattr(self, "zoomed", False):  # Safari keeps the size of a site: back to 100 % after the variant before
+            self.page_zoom(100, f"{tag}-reset")
         self.big_screens(f"{tag}-100")
         size = ["xcrun", "simctl", "ui", self.udid, "content_size"]
         subprocess.run([*size, "accessibility-extra-extra-extra-large"], check=True)
@@ -1500,6 +1519,7 @@ class Run:
             except Exception as error:
                 print(f"page menu failed: {type(error).__name__} {str(error)[:200]}", flush=True)
                 shows = None
+            self.zoomed = shows not in (None, 100)
             self.extra = "" if shows == percent else f"ts{percent}"
             print(f"{tag}-{percent}: {'CSS text-size-adjust' if self.extra else 'Safari text size'}", flush=True)
             self.big_screens(f"{tag}-{percent}")
