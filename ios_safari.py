@@ -2,9 +2,11 @@
 
 QA_AUTH supplies the QA account as JSON with username and password. Measurements and screenshots go to the output folder only.
 """
+import html
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -55,6 +57,8 @@ VARIANTS = {
     "follow": ("@media (max-width: 830px), (max-width: 1100px) and (pointer: coarse) { .m1d-app { position: fixed; inset: var(--qa-top, 0px) 0 auto 0; } }",
                SYNC + " const move = () => { if (Math.abs(vv.scale - 1) < 0.01) document.documentElement.style.setProperty('--qa-top', vv.offsetTop + 'px'); };"
                " vv.addEventListener('resize', move); vv.addEventListener('scroll', move);"),
+    "ts150": ("html, body { -webkit-text-size-adjust: 150% !important; }", ""),
+    "ts200": ("html, body { -webkit-text-size-adjust: 200% !important; }", ""),
     "lock": (FIX_CSS + " html, body { height: 100%; min-height: 0; overflow: hidden; }",
              SYNC + " vv.addEventListener('resize', () => { if (Math.abs(vv.scale - 1) < 0.01) window.scrollTo(0, 0); });"),
 }
@@ -226,6 +230,27 @@ CLOUD = """
 const done = arguments[arguments.length - 1];
 fetch('/api/v1/session').then((r) => r.json()).then((s) => fetch('/api/v1/cloud', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-M1-CSRF': s.csrf_token}, body: arguments[0]}))
   .then((r) => r.text()).then(done, (e) => done(JSON.stringify({error: String(e)})));
+"""
+BIG = """
+const shown = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.opacity !== '0' && !e.closest('[inert], [aria-hidden=true]') ? r : null; };
+const name = (e) => `${e.tagName.toLowerCase()}.${String(e.className.baseVal ?? e.className).split(' ')[0]} "${(e.getAttribute('aria-label') || e.innerText || e.value || '').trim().replace(/\\s+/g, ' ').slice(0, 40)}"`;
+const scrolls = (e, axis) => { for (let p = e.parentElement; p; p = p.parentElement) { const s = getComputedStyle(p)[axis === 'y' ? 'overflowY' : 'overflowX'];
+  if (/auto|scroll/.test(s) && (axis === 'y' ? p.scrollHeight > p.clientHeight + 1 : p.scrollWidth > p.clientWidth + 1)) return true; } return axis === 'y' && document.documentElement.scrollHeight > innerHeight + 1; };
+const root = document.querySelector('dialog[open], .m1d-sidebar--mobile-open') || document.body, out = new Set(), vv = visualViewport;
+for (const e of root.querySelectorAll('button, a, label, h1, h2, h3, p, span, strong, small, input, select, textarea')) {
+  const r = shown(e); if (!r || (!(e.innerText || e.value || '').trim() && !e.matches('button, input, select, textarea'))) continue;
+  const s = getComputedStyle(e), at = `[${[r.left, r.right, r.top, r.bottom].map(Math.round)}]`;
+  if ((r.right > innerWidth + 1 || r.left < -1) && !scrolls(e, 'x')) out.add(`OUT ${name(e)} ${at}`);
+  if (/hidden|clip/.test(s.overflowX + s.overflowY) && e.clientHeight && (e.scrollHeight > e.clientHeight + 3 || e.scrollWidth > e.clientWidth + 3)) out.add(`CUT ${name(e)} ${e.scrollWidth}x${e.scrollHeight} in ${e.clientWidth}x${e.clientHeight}${s.textOverflow === 'ellipsis' ? ' ellipsis' : ''}${s.webkitLineClamp !== 'none' ? ' clamp' : ''}`);
+  if (e.matches('button, a, input, select, textarea')) {
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (y < 0 || y > innerHeight) { if (!scrolls(e, 'y')) out.add(`LOST ${name(e)} ${at}`); }
+    else if (x > 0 && x < innerWidth) { const top = document.elementFromPoint(x, y); if (top && !e.contains(top) && !top.contains(e) && !(e.labels && [...e.labels].some((l) => l.contains(top)))) out.add(`COVERED ${name(e)} ${at} by ${name(top)}`); }
+  }
+}
+const probe = document.createElement('span'); probe.textContent = 'Проба'; probe.style.cssText = 'position:absolute;font-size:14px;line-height:normal'; document.body.append(probe);
+const line = probe.getBoundingClientRect().height; probe.remove();
+return JSON.stringify({line: +line.toFixed(1), adjust: getComputedStyle(document.body).webkitTextSizeAdjust, dpr: devicePixelRatio, docW: document.documentElement.scrollWidth, path: location.pathname, root: name(root).slice(0, 60), found: [...out]});
 """
 SIGN_IN = """
 const b = [...document.querySelectorAll('button, a')].find((e) => /Войти/.test(e.textContent));
@@ -1343,6 +1368,142 @@ class Run:
             self.driver.get_screenshot_as_file(str(self.out / f"{name}-notice-closed.png"))
         return out
 
+    def native_items(self) -> list[tuple[str, str, str]]:
+        """Type, name and label of every named native element, from one tree dump."""
+        found = re.findall(r"<XCUIElementType(\w+)([^>]*)>", self.driver.page_source)
+        return [(kind, *(html.unescape((re.search(rf' {key}="([^"]*)"', rest) or [0, ""])[1]) for key in ("name", "label"))) for kind, rest in found]
+
+    def page_zoom(self, percent: int, name: str) -> int | None:
+        """Safari's own text size from the page menu (aA); the percentage the menu shows in the end, None when it has no such control."""
+        web, shows = self.driver.current_context, None
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            self.driver.find_element("accessibility id", "PageFormatMenuButton").click()
+            time.sleep(2)
+            for turn in range(14):
+                items = self.native_items()
+                if turn < 3:
+                    (self.out / f"{name}-menu{turn}.xml").write_text(self.driver.page_source)
+                    self.driver.get_screenshot_as_file(str(self.out / f"{name}-menu{turn}.png"))
+                levels = [int(m[1]) for _, a, b in items for t in (a, b) if (m := re.fullmatch(r"(?:.*\D)?(\d{2,3})\s?%", t))]
+                shows = levels[0] if levels else shows
+                if shows == percent:
+                    break
+                want = r"zoom ?in|larger|increase|bigger" if (shows or 100) < percent else r"zoom ?out|smaller|decrease"
+                buttons = [a or b for kind, a, b in items if kind in ("Button", "Cell", "Other") and re.search(want, f"{a} {b}", re.I)]
+                more = [a or b for kind, a, b in items if kind == "Button" and re.fullmatch(r"more.*|page settings|text size|zoom", a or b, re.I)]
+                if not buttons and (turn > 1 or not more):
+                    print(f"{name}: no zoom control among", [i for i in items if i[0] == "Button"], flush=True)
+                    break
+                self.driver.find_elements("accessibility id", (buttons or more)[0])[0].click()
+                time.sleep(1.2)
+            for label in ("Close", "Done", "PopoverDismissRegion", "dismiss popup"):
+                if found := self.driver.find_elements("accessibility id", label):
+                    found[0].click()
+                    break
+            else:
+                self.driver.execute_script("mobile: tap", {"x": 195, "y": 120})
+            time.sleep(2)
+        finally:
+            self.driver.switch_to.context(web)
+        print(f"{name}: Safari text size {shows}", flush=True)
+        return shows
+
+    def big_note(self, name: str) -> None:
+        row = self.measure(name)
+        row |= json.loads(self.driver.execute_script(BIG))
+        print(f"  line {row['line']} dpr {row['dpr']} inner {row['inner']} docW {row['docW']} {row['path']} {row['root']}", *row["found"], sep="\n    ", flush=True)
+
+    def big_go(self, path: str) -> None:
+        self.driver.get(URL + path)
+        self.wait_for("#home-message, #project-message, .m1d-app main", 40)
+        time.sleep(4)
+        if self.extra:
+            self.inject(self.extra)
+
+    def big_screens(self, tag: str) -> None:
+        """Every main screen at the text size set now: what leaves the screen, is cut or covered; the fields with the keyboard."""
+        def home() -> None:
+            self.big_go("home")
+            self.big_note(f"{tag}-home")
+            self.driver.execute_script(HOOKS)
+            self.tap("#home-message")
+            self.big_note(f"{tag}-home-keys")
+            self.dismiss_native("Done")
+        def drawer() -> None:
+            self.big_go("home")
+            self.driver.execute_script(OPEN_CHAT, "menu")
+            time.sleep(2)
+            self.big_note(f"{tag}-drawer")
+            self.driver.execute_script(OPEN_CHAT, "project")
+            time.sleep(3)
+            self.driver.execute_script(OPEN_CHAT, "menu")
+            time.sleep(2)
+            if trigger := self.visible('[aria-label^="Меню проекта:"]'):
+                self.click(f"#{trigger}")
+                row = {"step": f"{tag}-project-menu", **self.popover()}
+                self.rows.append(row)
+                self.driver.get_screenshot_as_file(str(self.out / f"{tag}-project-menu.png"))
+                print(json.dumps(row, ensure_ascii=False), flush=True)
+        def dialog() -> None:
+            self.big_go("home")
+            if not any(self.driver.execute_script(CLICK_TEXT, text) for text in ("Создать проект", "Новый проект", "Загрузить проект")):
+                raise RuntimeError("no button of the new project dialog")
+            time.sleep(2)
+            self.big_note(f"{tag}-dialog")
+            self.tap("input[data-initial-focus]")
+            self.big_note(f"{tag}-dialog-keys")
+            self.dismiss_native("Done")
+        def chat() -> None:
+            if not self.fresh(tag):
+                raise RuntimeError("no saved chat to open")
+            self.big_note(f"{tag}-chat")
+            self.tap("#project-message")
+            self.driver.execute_script(POST_FILL, "#project-message", "Проверка крупного шрифта: первая строка, вторая строка, третья строка и ещё немного текста")
+            time.sleep(1)
+            self.big_note(f"{tag}-chat-keys")
+            self.dismiss_native("Done")
+            self.driver.execute_script(POST_FILL, "#project-message", "")
+            self.driver.execute_script("document.querySelector('.m1d-project-actions [aria-label=\"Файлы\"]').click()")
+            time.sleep(4)
+            self.big_note(f"{tag}-panel")
+        def page(path: str):
+            def step() -> None:
+                self.big_go(path)
+                self.big_note(f"{tag}-{path.replace('/', '-')}")
+            return step
+        for step in (home, drawer, dialog, chat, page("home/settings"), page("project/skills"), page("project/services"), page("project/files")):
+            try:
+                step()
+            except Exception as error:
+                print(f"{tag} {step.__name__} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+                self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{step.__name__}-failed.png"))
+        self.extra = ""
+
+    def big(self, tag: str) -> None:
+        """Large text of the phone's owner: the system text size at its maximum, then Safari's own text size at 150 % and 200 %, against 100 %."""
+        self.swap(tag)
+        self.driver.orientation = "PORTRAIT"
+        self.big_screens(f"{tag}-100")
+        size = ["xcrun", "simctl", "ui", self.udid, "content_size"]
+        subprocess.run([*size, "accessibility-extra-extra-extra-large"], check=True)
+        try:
+            print("system text size", subprocess.check_output(size, text=True).strip(), flush=True)
+            self.big_go("home")
+            self.big_note(f"{tag}-system-home")
+        finally:
+            subprocess.run([*size, "large"], check=True)
+        for percent in (150, 200):
+            self.big_go("home")
+            try:
+                shows = self.page_zoom(percent, f"{tag}-{percent}")
+            except Exception as error:
+                print(f"page menu failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+                shows = None
+            self.extra = "" if shows == percent else f"ts{percent}"
+            print(f"{tag}-{percent}: {'CSS text-size-adjust' if self.extra else 'Safari text size'}", flush=True)
+            self.big_screens(f"{tag}-{percent}")
+
     def variant(self, tag: str) -> None:
         self.load(False)
         self.inject(tag)
@@ -1436,6 +1597,8 @@ def main() -> int:
                     run.reloads(tag)
                 elif tag.endswith("-close"):
                     run.closes(tag)
+                elif tag.endswith("-big"):
+                    run.big(tag)
                 elif tag.endswith("-menu"):
                     run.menus(tag)
                 elif tag.startswith(("build", "site")):
