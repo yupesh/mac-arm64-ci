@@ -1401,12 +1401,12 @@ class Run:
                 if turn < 3:
                     (self.out / f"{name}-menu{turn}.xml").write_text(self.driver.page_source)
                     self.driver.get_screenshot_as_file(str(self.out / f"{name}-menu{turn}.png"))
-                levels = [int(m[1]) for _, a, b in items for t in (a, b) if (m := re.fullmatch(r"(?:.*\D)?(\d{2,3})\s?%", t))]
-                shows = levels[0] if levels else shows
+                size = self.driver.find_elements("accessibility id", "Text size")  # its value is the percentage, its two halves are the buttons
+                shows = int(size[0].get_attribute("value").rstrip("%")) if size else shows
                 if shows == percent:
                     break
                 want = r"zoom ?in|larger|increase|bigger" if (shows or 100) < percent else r"zoom ?out|smaller|decrease"
-                buttons = [a or b for kind, a, b in items if kind in ("Button", "Cell", "Other") and re.search(want, f"{a} {b}", re.I)]
+                buttons = [a or b for kind, a, b in items if kind == "Button" and re.search(want, f"{a} {b}", re.I)]
                 more = [a or b for kind, a, b in items if kind == "Button" and re.fullmatch(r"more.*|page settings|text size|zoom", a or b, re.I)]
                 if not buttons and (turn > 1 or not more):
                     print(f"{name}: no zoom control among", [i for i in items if i[0] == "Button"], flush=True)
@@ -1497,32 +1497,26 @@ class Run:
         self.extra = ""
 
     def big(self, tag: str) -> None:
-        """Large text of the phone's owner: the system text size at its maximum, then Safari's own text size at 150 % and 200 %, against 100 %."""
+        """Large text on the main screens: text alone (CSS) and Safari's page menu. The system text size does not change the page (run 51434447059)."""
         self.swap(tag)
         self.driver.orientation = "PORTRAIT"
-        self.big_go("home")
-        if getattr(self, "zoomed", False):  # Safari keeps the size of a site: back to 100 % after the variant before
-            self.page_zoom(100, f"{tag}-reset")
-        self.big_screens(f"{tag}-100")
-        size = ["xcrun", "simctl", "ui", self.udid, "content_size"]
-        subprocess.run([*size, "accessibility-extra-extra-extra-large"], check=True)
-        try:
-            print("system text size", subprocess.check_output(size, text=True).strip(), flush=True)
-            self.big_go("home")
-            self.big_note(f"{tag}-system-home")
-        finally:
-            subprocess.run([*size, "large"], check=True)
-        for percent in (150, 200):
+        levels = [("text", 150), ("safari", 150), ("safari", 200)] if tag.startswith("site") else [("text", 100), ("text", 150), ("text", 200)]
+        for kind, percent in levels:  # text — CSS text-size-adjust at Safari's 100 %; safari — the page menu, which zooms the whole page
+            self.extra = ""
             self.big_go("home")
             try:
-                shows = self.page_zoom(percent, f"{tag}-{percent}")
+                shows = self.page_zoom(percent if kind == "safari" else 100, f"{tag}-{kind}-{percent}")
             except Exception as error:
                 print(f"page menu failed: {type(error).__name__} {str(error)[:200]}", flush=True)
                 shows = None
-            self.zoomed = shows not in (None, 100)
-            self.extra = "" if shows == percent else f"ts{percent}"
-            print(f"{tag}-{percent}: {'CSS text-size-adjust' if self.extra else 'Safari text size'}", flush=True)
-            self.big_screens(f"{tag}-{percent}")
+            if shows != (percent if kind == "safari" else 100):
+                print(f"{tag}-{kind}-{percent}: skipped, Safari shows {shows}", flush=True)
+                continue
+            self.extra = f"ts{percent}" if kind == "text" and percent != 100 else ""
+            self.big_screens(f"{tag}-{kind}-{percent}")
+        self.extra = ""
+        self.big_go("home")
+        self.page_zoom(100, f"{tag}-end")
 
     def variant(self, tag: str) -> None:
         self.load(False)
