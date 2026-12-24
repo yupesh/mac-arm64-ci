@@ -1,0 +1,23 @@
+name: history-crash
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: runner image
+        default: macos-26
+
+permissions:
+  contents: read
+
+jobs:
+  safari:
+    if: github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sw_vers; defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+          python3 history_crash.py
