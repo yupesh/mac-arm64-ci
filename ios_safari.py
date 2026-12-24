@@ -299,6 +299,12 @@ def photos(udid: str, out: pathlib.Path) -> None:
     subprocess.run(["xcrun", "simctl", "addmedia", udid, str(out / "photo1.jpg"), str(out / "photo2.jpg")], check=True)
 
 
+LAYER = """const seen = (s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).length;
+return JSON.stringify({path: location.pathname, entries: history.length, layer: history.state && history.state.layer || 0, panel: seen('.m1d-docked-panel'),
+  menu: seen('.m1d-sidebar--mobile-open'), dialog: document.querySelectorAll('dialog[open]').length, root: document.getElementById('root')?.childElementCount ?? null,
+  chat: document.querySelector('main header h1')?.innerText.slice(0, 20) ?? null, asset: document.querySelector('script[src*="/assets/"]')?.src.split('/').pop()})"""
+
+
 class Run:
     def __init__(self, out: pathlib.Path, driver: webdriver.Remote):
         self.out, self.driver, self.rows = out, driver, []
@@ -1113,6 +1119,54 @@ class Run:
             except Exception as error:
                 print(f"{name} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
 
+    def layer_state(self, name: str, shot: bool = False) -> dict:
+        try:
+            row = json.loads(self.driver.execute_script(LAYER))
+        except Exception as error:
+            row = {"error": type(error).__name__}
+        print(name, json.dumps(row, ensure_ascii=False), flush=True)
+        self.rows.append({"step": name, **row})
+        if shot:
+            self.driver.get_screenshot_as_file(str(self.out / f"{name}.png"))
+        return row
+
+    def go_back(self, way: str, name: str) -> None:
+        """Safari's own Back: its button or a finger from the left edge; history.back() only when the button is not found."""
+        if way == "swipe":
+            self.driver.execute_script("mobile: dragFromToForDuration", {"duration": 0.1, "fromX": 1, "fromY": 420, "toX": 330, "toY": 420})
+        elif not self.native(("BackButton", "Back"), f"{name}-tree"):
+            print(name, "no Back button, history.back()", flush=True)
+            self.driver.back()
+        time.sleep(2.5)
+
+    def layers(self, tag: str) -> None:
+        """BG-0564: Back over an open panel, the menu, a dialog; then the page under it, then a reload (Playwright WebKit crashes there)."""
+        self.swap(tag)
+        cases = (("files", "button"), ("files", "swipe"), ("menu", "button"), ("menu", "swipe"), ("help", "button"), ("closed", "button"))
+        for what, way in cases:
+            name = f"{tag}-{what}-{way}"
+            try:
+                self.load(False)
+                if not self.open_chat():
+                    print(f"{name}: no saved chat to open", flush=True)
+                    continue
+                time.sleep(3)
+                self.click({"menu": ".m1d-mobile-menu", "help": '[aria-label="Помощь по вводу сообщения"]'}.get(what, '[aria-label="Файлы"]'))
+                time.sleep(2)
+                self.layer_state(f"{name}-0-open", shot=True)
+                if what == "closed":
+                    self.click('[aria-label="Закрыть: Файлы"]')
+                    time.sleep(2)
+                    self.layer_state(f"{name}-0-closed")
+                for step in (1, 2):
+                    self.go_back(way, f"{name}-{step}")
+                    self.layer_state(f"{name}-{step}-back", shot=True)
+                self.driver.refresh()
+                time.sleep(5)
+                self.layer_state(f"{name}-3-reloaded")
+            except Exception as error:
+                print(f"{name} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+
     def look(self, marker: str) -> dict:
         return json.loads(self.driver.execute_script(LOOK, marker))
 
@@ -1615,6 +1669,8 @@ def main() -> int:
                     run.away(tag)
                 elif tag.endswith("-back"):
                     run.backs(tag)
+                elif tag.endswith("-layer"):
+                    run.layers(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
                 elif tag.endswith("-close"):
