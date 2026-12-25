@@ -593,6 +593,51 @@ class Run:
         self.driver.orientation = "PORTRAIT"
         time.sleep(3)
 
+    def land(self, tag: str) -> None:
+        """BG-0514: a phone in landscape with the keyboard open — what is left on the screen on the home page and in a chat."""
+        self.swap(tag)
+        look = """
+          const vv = visualViewport, top = vv.offsetTop, end = top + vv.height, q = (s) => [...document.querySelectorAll(s)].find((e) => e.getClientRects().length);
+          const px = (e, box) => { if (!e) return -1; const b = e.getBoundingClientRect(), c = box ? box.getBoundingClientRect() : {top, bottom: end}; return Math.max(0, Math.round(Math.min(b.bottom, c.bottom, end) - Math.max(b.top, c.top, top))); };
+          const list = q('.m1d-chat-scroll'), last = [...document.querySelectorAll('.m1d-chat-scroll .markdown-content')].pop(), field = q('#project-message, #home-message'), send = q('[aria-label="Отправить запрос"]');
+          return JSON.stringify({visible: Math.round(vv.height), offset: Math.round(top), scale: +vv.scale.toFixed(2), short: document.documentElement.hasAttribute('data-m1-short'), bar: px(q('.m1d-sidebar')), header: px(q('.m1d-project-header')),
+            messages: px(list), last: last ? `${px(last, list)} of ${Math.round(last.getBoundingClientRect().height)}` : null, field: `${px(field)} of ${Math.round(field.getBoundingClientRect().height)}`, send: `${px(send)} of ${Math.round(send.getBoundingClientRect().height)}`, text: field.value, focus: document.activeElement.id});"""
+        def see(step: str) -> None:
+            info = json.loads(self.driver.execute_script(look))
+            self.driver.get_screenshot_as_file(str(self.out / f"{len(self.rows):02d}-{tag}-{step.replace(' ', '-').replace(',', '')}.png"))
+            self.rows.append({"step": f"{tag}-{step}", **info})
+            print(f"{tag} {step}: {json.dumps(info, ensure_ascii=False)}", flush=True)
+        def turn(side: str) -> None:
+            self.driver.orientation = side
+            time.sleep(4)
+        turn("PORTRAIT")
+        self.load(False)
+        self.driver.execute_script(HOOKS)
+        for field, opened in (("#home-message", True), ("#project-message", False)):
+            if not opened and not self.fresh(tag):
+                print(f"{tag}: no saved chat to open", flush=True)
+                return
+            page = "home" if opened else "chat"
+            if not opened:
+                self.to_bottom()
+            for attempt in (1, 2):
+                turn("LANDSCAPE")
+                see(f"{page} {attempt} landscape")
+                self.tap(field)
+                see(f"{page} {attempt} keyboard")
+                self.native(("q", "Q"), f"{tag}-keys")
+                see(f"{page} {attempt} typed")
+                if attempt == 1:
+                    self.dismiss_native("Done")
+                    see(f"{page} {attempt} keyboard closed")
+                    turn("PORTRAIT")
+                else:
+                    turn("PORTRAIT")
+                    see(f"{page} {attempt} turned with the keyboard")
+                    self.dismiss_native("Done")
+                    see(f"{page} {attempt} portrait")
+        turn("PORTRAIT")
+
     def visible(self, selector: str) -> str | None:
         """Mark the visible element matching selector with an id for a native tap; the id, or None."""
         return self.driver.execute_script(
@@ -1211,6 +1256,15 @@ class Run:
         finally:
             self.driver.switch_to.context(web)
 
+    def new_page(self, before: set, seconds: int) -> str | None:
+        """The web page that was not there before; window_handles keeps an old list, contexts asks Safari."""
+        for _ in range(seconds):
+            time.sleep(1)
+            found = [name for name in self.driver.contexts if name != "NATIVE_APP" and name not in before]
+            if found:
+                return found[-1]
+        return None
+
     def first_page(self, tag: str) -> None:
         """BG-0564: the site opened from another app is the first page of its tab: what was closed there takes no Back, Forward still works."""
         self.swap(tag)
@@ -1230,14 +1284,20 @@ class Run:
         for number, (flow, steps) in enumerate(flows.items()):
             name = f"{tag}-{number}"
             try:
-                before = set(self.driver.window_handles)
+                before = set(self.driver.contexts)
                 subprocess.run(["xcrun", "simctl", "openurl", "booted", URL + "home"], check=True, timeout=60)
-                for _ in range(30):
-                    time.sleep(1)
-                    new = [handle for handle in self.driver.window_handles if handle not in before]
-                    if new:
-                        break
-                self.driver.switch_to.window(new[0])
+                way, page = "openurl", self.new_page(before, 15)
+                self.driver.get_screenshot_as_file(str(self.out / f"{name}-opened.png"))
+                if page is None:  # the same place in the history: a tab opened by a link without an opener
+                    self.driver.execute_script("const a = document.createElement('a'); a.id = 'qa-tab'; a.href = '/home'; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'TAB';"
+                                               " a.style.cssText = 'position:fixed;top:140px;left:20px;z-index:99999;font-size:40px;background:#fff'; document.body.append(a);")
+                    self.driver.find_element(By.CSS_SELECTOR, "#qa-tab").click()
+                    way, page = "link", self.new_page(before, 15)
+                    self.driver.get_screenshot_as_file(str(self.out / f"{name}-opened-link.png"))
+                print(f"{name}: opened by {way}: {page}, all {self.driver.contexts}", flush=True)
+                if page is None:
+                    raise RuntimeError("no new tab")
+                self.driver.switch_to.context(page)
                 self.wait_for("#home-message")
                 time.sleep(3)
                 start = self.driver.execute_script("return history.length")
@@ -1258,7 +1318,7 @@ class Run:
                     got = " ".join([str(row.get("path"))] + [part for part in ("panel", "menu", "dialog") if row.get(part)])
                     if action == "look":  # at rest on the first page there is nothing to go back to, as without the fix
                         got += f", layer {row.get('layer')}, Back {self.can_go('BackButton')}"
-                        want += ", layer 0, Back False"
+                        want += ", layer 0, Back " + ("False" if way == "openurl" else got.rsplit(" ", 1)[1])  # Back of a tab opened by a link closes it
                     bad += got != want
                     print(f"{'ok' if got == want else 'WRONG'}: {name} {flow} {step} {action[-30:]}: {got}, wanted {want}", flush=True)
             except Exception as error:
@@ -1772,6 +1832,8 @@ def main() -> int:
                     run.layers(tag)
                 elif tag.endswith("-first"):
                     run.first_page(tag)
+                elif tag.endswith("-land"):
+                    run.land(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
                 elif tag.endswith("-close"):
@@ -1794,6 +1856,9 @@ def main() -> int:
     finally:
         (out / "measure.json").write_text(json.dumps(run.rows, ensure_ascii=False, indent=1))
         driver.quit()
+        log = out / "appium.log"  # it keeps the arguments of every script, the password too
+        if log.exists():
+            log.write_text(log.read_text(errors="replace").replace(auth["password"], "***"))
     return 0
 
 
