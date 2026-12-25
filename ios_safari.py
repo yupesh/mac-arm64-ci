@@ -300,7 +300,7 @@ def photos(udid: str, out: pathlib.Path) -> None:
 
 
 LAYER = """const seen = (s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).length;
-return JSON.stringify({path: location.pathname, entries: history.length, layer: history.state && history.state.layer || 0, panel: seen('.m1d-docked-panel'),
+return JSON.stringify({path: location.pathname, entries: history.length, tapped: navigator.userActivation && navigator.userActivation.isActive, layer: history.state && history.state.layer || 0, panel: seen('.m1d-docked-panel'),
   menu: seen('.m1d-sidebar--mobile-open'), dialog: document.querySelectorAll('dialog[open]').length, root: document.getElementById('root')?.childElementCount ?? null,
   chat: document.querySelector('main header h1')?.innerText.slice(0, 20) ?? null, asset: document.querySelector('script[src*="/assets/"]')?.src.split('/').pop()})"""
 
@@ -1139,33 +1139,67 @@ class Run:
             self.driver.back()
         time.sleep(2.5)
 
+    def open_chat_by_taps(self) -> bool:
+        """The way of open_chat() with real taps: Safari's Back skips history entries added without one."""
+        def shown(selector: str) -> bool:
+            for element in self.driver.find_elements(By.CSS_SELECTOR, selector):
+                if element.is_displayed():
+                    element.click()
+                    time.sleep(3)
+                    return True
+            return False
+        menu, row = '[aria-label="Открыть меню"]', "button.m1d-project-row"
+        steps = [shown(menu), shown(".m1d-sidebar button.m1d-project-label"), shown(menu)]
+        steps.append(shown(row) or (shown('[aria-label^="Развернуть проект"]') and shown(row)))
+        time.sleep(3)
+        shown('.m1d-sidebar--mobile-open [aria-label="Закрыть меню"]')
+        ready = self.driver.execute_script("return !!document.querySelector('#project-message')")
+        print("opened by taps", steps, ready, flush=True)
+        return ready
+
     def layers(self, tag: str) -> None:
-        """BG-0564: Back over an open panel, the menu, a dialog; then the page under it, then a reload (Playwright WebKit crashes there)."""
+        """BG-0564: Back over an open panel, the menu, a dialog; then the page under it, then a reload (Playwright WebKit crashes there).
+
+        `tap` — the chat is opened as a person does it, `script` — by script, so its entries carry Safari's "added without a tap" mark."""
         self.swap(tag)
-        cases = (("files", "button"), ("files", "swipe"), ("menu", "button"), ("menu", "swipe"), ("help", "button"), ("closed", "button"))
-        for what, way in cases:
-            name = f"{tag}-{what}-{way}"
+        files, menu, close = '[aria-label="Файлы"]', ".m1d-mobile-menu", '[aria-label="Закрыть: Файлы"]'
+        taps = {"files": [files], "menu": [menu], "help": ['[aria-label="Помощь по вводу сообщения"]'], "closed": [files, close],
+                "reuse": [files, close, menu], "nested": [files, menu]}
+        chat, home, panel = "chat", "/home", "chat panel"
+        wanted = {"closed": [home], "nested": [panel, chat, home]}
+        cases = [("tap", what, way) for what, way in (("files", "button"), ("files", "swipe"), ("menu", "button"), ("menu", "swipe"), ("help", "button"),
+                                                     ("closed", "button"), ("closed", "swipe"), ("reuse", "button"), ("nested", "swipe"))]
+        cases += [("script", what, "button") for what in ("files", "menu", "help", "closed", "reuse")]
+        bad = 0
+        for mode, what, way in cases:
+            name = f"{tag}-{mode}-{what}-{way}"
             try:
                 self.load(False)
-                if not self.open_chat():
+                if not (self.open_chat_by_taps() if mode == "tap" else self.open_chat()):
                     print(f"{name}: no saved chat to open", flush=True)
+                    bad += 1
                     continue
                 time.sleep(3)
-                self.click({"menu": ".m1d-mobile-menu", "help": '[aria-label="Помощь по вводу сообщения"]'}.get(what, '[aria-label="Файлы"]'))
-                time.sleep(2)
-                self.layer_state(f"{name}-0-open", shot=True)
-                if what == "closed":
-                    self.click('[aria-label="Закрыть: Файлы"]')
+                for selector in taps[what]:
+                    self.click(selector)
                     time.sleep(2)
-                    self.layer_state(f"{name}-0-closed")
-                for step in (1, 2):
+                self.layer_state(f"{name}-0-open", shot=True)
+                for step, want in enumerate(wanted.get(what, [chat, home]), 1):
                     self.go_back(way, f"{name}-{step}")
-                    self.layer_state(f"{name}-{step}-back", shot=True)
+                    row = self.layer_state(f"{name}-{step}-back", shot=True)
+                    got = " ".join(["chat" if row.get("path") == "/project" and row.get("chat") else str(row.get("path"))]
+                                   + [part for part in ("panel", "menu", "dialog") if row.get(part)])
+                    # Below a chat opened by script Safari skips the pages too, with any client.
+                    verdict = "ok" if got == want else "not judged" if mode == "script" and want == home and what != "closed" else "WRONG"
+                    bad += verdict == "WRONG"
+                    print(f"{verdict}: {name} Back {step}: {got}, wanted {want}", flush=True)
                 self.driver.refresh()
                 time.sleep(5)
-                self.layer_state(f"{name}-3-reloaded")
+                self.layer_state(f"{name}-9-reloaded")
             except Exception as error:
+                bad += 1
                 print(f"{name} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+        print(f"{tag}: wrong {bad} of {len(cases)} cases", flush=True)
 
     def look(self, marker: str) -> dict:
         return json.loads(self.driver.execute_script(LOOK, marker))
