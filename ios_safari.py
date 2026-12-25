@@ -1201,6 +1201,71 @@ class Run:
                 print(f"{name} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
         print(f"{tag}: wrong {bad} of {len(cases)} cases", flush=True)
 
+    def can_go(self, label: str) -> bool | None:
+        """Whether Safari's own Back or Forward button is active; None when it is not on the screen."""
+        web = self.driver.current_context
+        self.driver.switch_to.context("NATIVE_APP")
+        try:
+            found = self.driver.find_elements("accessibility id", label)
+            return found[0].get_attribute("enabled") == "true" if found else None
+        finally:
+            self.driver.switch_to.context(web)
+
+    def first_page(self, tag: str) -> None:
+        """BG-0564: the site opened from another app is the first page of its tab: what was closed there takes no Back, Forward still works."""
+        self.swap(tag)
+        menu, label, files, close = '[aria-label="Открыть меню"]', ".m1d-sidebar--mobile-open button.m1d-project-label", '[aria-label="Файлы"]', '[aria-label="Закрыть: Файлы"]'
+        settings = "//aside[contains(@class,'m1d-sidebar--mobile-open')]//button[contains(normalize-space(),'Настройки')]"
+        home, chat = "/home", "/project"
+        flows = {
+            "nothing opened": [("look", home)],
+            "menu, X": [(menu, "/home menu"), ('[aria-label="Закрыть меню"]', home), ("look", home)],
+            "menu, Back": [(menu, "/home menu"), ("Back", home), ("look", home)],
+            "chat, files, X": [(menu, "/home menu"), (label, chat), (files, "/project panel"), (close, chat), ("Back", home), ("look", home), ("Forward", chat), ("Back", home), ("look", home)],
+            "settings": [(menu, "/home menu"), (settings, "/home/settings dialog"), ("Back", home), ("look", home), ("Forward", "/home/settings dialog"), ("Back", home), ("look", home)],
+            "files, reload": [(menu, "/home menu"), (label, chat), (files, "/project panel"), ("reload", chat), ("Back", home), ("look", home)],
+            "menu, reload": [(menu, "/home menu"), ("reload", home), ("look", home)],
+        }
+        bad = 0
+        for number, (flow, steps) in enumerate(flows.items()):
+            name = f"{tag}-{number}"
+            try:
+                before = set(self.driver.window_handles)
+                subprocess.run(["xcrun", "simctl", "openurl", "booted", URL + "home"], check=True, timeout=60)
+                for _ in range(30):
+                    time.sleep(1)
+                    new = [handle for handle in self.driver.window_handles if handle not in before]
+                    if new:
+                        break
+                self.driver.switch_to.window(new[0])
+                self.wait_for("#home-message")
+                time.sleep(3)
+                start = self.driver.execute_script("return history.length")
+                print(f"{'ok' if start == 1 else 'WRONG'}: {name} {flow}: history.length {start}, wanted 1", flush=True)
+                bad += start != 1
+                for step, (action, want) in enumerate(steps, 1):
+                    if action in ("Back", "Forward"):
+                        self.native((f"{action}Button", action), f"{name}-{step}")
+                    elif action == "reload":
+                        self.driver.refresh()
+                        time.sleep(5)
+                    elif action.startswith("//"):
+                        self.driver.find_element(By.XPATH, action).click()
+                    elif action != "look":
+                        self.click(action)
+                    time.sleep(2.5)
+                    row = self.layer_state(f"{name}-{step}", shot=True)
+                    got = " ".join([str(row.get("path"))] + [part for part in ("panel", "menu", "dialog") if row.get(part)])
+                    if action == "look":  # at rest on the first page there is nothing to go back to, as without the fix
+                        got += f", layer {row.get('layer')}, Back {self.can_go('BackButton')}"
+                        want += ", layer 0, Back False"
+                    bad += got != want
+                    print(f"{'ok' if got == want else 'WRONG'}: {name} {flow} {step} {action[-30:]}: {got}, wanted {want}", flush=True)
+            except Exception as error:
+                bad += 1
+                print(f"{name} {flow} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+        print(f"{tag}: wrong {bad}, {len(flows)} flows", flush=True)
+
     def look(self, marker: str) -> dict:
         return json.loads(self.driver.execute_script(LOOK, marker))
 
@@ -1705,6 +1770,8 @@ def main() -> int:
                     run.backs(tag)
                 elif tag.endswith("-layer"):
                     run.layers(tag)
+                elif tag.endswith("-first"):
+                    run.first_page(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
                 elif tag.endswith("-close"):
