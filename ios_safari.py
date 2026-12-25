@@ -334,7 +334,7 @@ TURN_SEEN = """
     short: ['data-m1-short', 'data-short-bars', 'data-short-sizes'].filter((name) => root.hasAttribute(name)).join(), focus: document.activeElement.id, tools: Math.round(tools.bottom - app.top), log});"""
 LAYER = """const seen = (s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).length;
 return JSON.stringify({path: location.pathname, entries: history.length, tapped: navigator.userActivation && navigator.userActivation.isActive, layer: history.state && history.state.layer || 0, panel: seen('.m1d-docked-panel'),
-  menu: seen('.m1d-sidebar--mobile-open'), dialog: document.querySelectorAll('dialog[open]').length, root: document.getElementById('root')?.childElementCount ?? null,
+  menu: seen('.m1d-sidebar--mobile-open'), account: seen('.m1d-user-dropdown'), dialog: document.querySelectorAll('dialog[open]').length, root: document.getElementById('root')?.childElementCount ?? null,
   chat: document.querySelector('main header h1')?.innerText.slice(0, 20) ?? null, asset: document.querySelector('script[src*="/assets/"]')?.src.split('/').pop()})"""
 
 
@@ -1340,11 +1340,11 @@ class Run:
         self.swap(tag)
         files, menu, close = '[aria-label="Файлы"]', ".m1d-mobile-menu", '[aria-label="Закрыть: Файлы"]'
         taps = {"files": [files], "menu": [menu], "help": ['[aria-label="Помощь по вводу сообщения"]'], "closed": [files, close],
-                "reuse": [files, close, menu], "nested": [files, menu], "gone": []}
+                "reuse": [files, close, menu], "nested": [files, menu], "account": ['[aria-label^="Меню аккаунта"]'], "gone": []}
         chat, home, panel = "chat", "/home", "chat panel"
         wanted = {"closed": [home], "nested": [panel, chat, home]}
         cases = [("tap", what, way) for what, way in (("files", "button"), ("files", "swipe"), ("menu", "button"), ("menu", "swipe"), ("help", "button"),
-                                                     ("closed", "button"), ("closed", "swipe"), ("reuse", "button"), ("nested", "swipe"), ("gone", "button"))]
+                                                     ("closed", "button"), ("closed", "swipe"), ("reuse", "button"), ("nested", "swipe"), ("account", "button"), ("account", "swipe"), ("gone", "button"))]
         cases += [("script", what, "button") for what in ("files", "menu", "help", "closed", "reuse")]
         bad = 0
         for mode, what, way in cases:
@@ -1367,7 +1367,7 @@ class Run:
                     self.go_back(way, f"{name}-{step}")
                     row = self.layer_state(f"{name}-{step}-back", shot=True)
                     got = " ".join(["chat" if row.get("path") == "/project" and row.get("chat") else str(row.get("path"))]
-                                   + [part for part in ("panel", "menu", "dialog") if row.get(part)])
+                                   + [part for part in ("panel", "menu", "account", "dialog") if row.get(part)])
                     # Below a chat opened by script Safari skips the pages too, with any client.
                     verdict = "ok" if got == want else "not judged" if mode == "script" and want == home and what != "closed" else "WRONG"
                     bad += verdict == "WRONG"
