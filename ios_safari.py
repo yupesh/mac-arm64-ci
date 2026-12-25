@@ -9,6 +9,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import zlib
 
@@ -323,9 +324,20 @@ class Run:
             if self.driver.execute_script("return !!document.querySelector(arguments[0])", selector):
                 return
             time.sleep(1)
+        self.stuck(selector)
         raise RuntimeError(f"{selector} did not appear")
 
+    def stuck(self, selector: str) -> None:
+        """What a page that did not open shows, and which of its requests are complete."""
+        name = f"stuck-{len(self.rows):02d}-{int(time.time()) % 10000}"
+        self.driver.get_screenshot_as_file(str(self.out / f"{name}.png"))
+        page = self.driver.execute_script(
+            "return JSON.stringify({at: location.pathname, ready: document.readyState, age: Math.round(performance.now()), text: document.body.innerText.trim().slice(0, 300),"
+            " loads: performance.getEntriesByType('resource').map((e) => `${e.name.replace(location.origin, '').split('?')[0]} ${Math.round(e.startTime)}+${Math.round(e.duration)}`)})")
+        print(f"{name} waiting for {selector}: {page}", flush=True)
+
     extra = ""
+    blank: tuple[str, ...] = ()
 
     def load(self, fix: bool) -> None:
         self.driver.get(URL)
@@ -600,7 +612,9 @@ class Run:
           const vv = visualViewport, top = vv.offsetTop, end = top + vv.height, q = (s) => [...document.querySelectorAll(s)].find((e) => e.getClientRects().length);
           const px = (e, box) => { if (!e) return -1; const b = e.getBoundingClientRect(), c = box ? box.getBoundingClientRect() : {top, bottom: end}; return Math.max(0, Math.round(Math.min(b.bottom, c.bottom, end) - Math.max(b.top, c.top, top))); };
           const list = q('.m1d-chat-scroll'), last = [...document.querySelectorAll('.m1d-chat-scroll .markdown-content')].pop(), field = q('#project-message, #home-message'), send = q('[aria-label="Отправить запрос"]');
-          return JSON.stringify({visible: Math.round(vv.height), offset: Math.round(top), scale: +vv.scale.toFixed(2), short: document.documentElement.hasAttribute('data-m1-short'), bar: px(q('.m1d-sidebar')), header: px(q('.m1d-project-header')),
+          const app = q('.m1d-app').getBoundingClientRect(), failed = q('.m1d-chat-banners, .m1d-error-toast');
+          return JSON.stringify({visible: Math.round(vv.height), offset: Math.round(top), scale: +vv.scale.toFixed(2), page: Math.round(vv.pageTop), scrolled: Math.round(scrollY), app: [Math.round(app.top), Math.round(app.bottom)],
+            hosted: document.documentElement.style.getPropertyValue('--m1-hosted-top') + ' ' + document.documentElement.style.getPropertyValue('--m1-hosted-height'), error: failed ? `${Math.round(failed.getBoundingClientRect().height)} of ${failed.scrollHeight}` : null, short: document.documentElement.hasAttribute('data-m1-short'), bar: px(q('.m1d-sidebar')), header: px(q('.m1d-project-header')),
             messages: px(list), last: last ? `${px(last, list)} of ${Math.round(last.getBoundingClientRect().height)}` : null, field: `${px(field)} of ${Math.round(field.getBoundingClientRect().height)}`, send: `${px(send)} of ${Math.round(send.getBoundingClientRect().height)}`, text: field.value, focus: document.activeElement.id});"""
         def see(step: str) -> None:
             info = json.loads(self.driver.execute_script(look))
@@ -627,6 +641,11 @@ class Run:
                 see(f"{page} {attempt} keyboard")
                 self.native(("q", "Q"), f"{tag}-keys")
                 see(f"{page} {attempt} typed")
+                if attempt == 1 and not opened:  # HOOKS refuse the message: nothing reaches the server
+                    self.driver.execute_script(POST_SEND)
+                    time.sleep(3)
+                    see(f"{page} {attempt} not sent")
+                    self.driver.execute_script("document.querySelector('.m1d-project-error button')?.click()")
                 if attempt == 1:
                     self.dismiss_native("Done")
                     see(f"{page} {attempt} keyboard closed")
@@ -1260,14 +1279,14 @@ class Run:
         """Switch to the tab on the screen that was opened with this address: taps go to the screen, not to the chosen context."""
         for _ in range(20):
             time.sleep(1.5)
-            for name in self.driver.contexts:
-                if name == "NATIVE_APP":
+            for name in reversed(self.driver.contexts):
+                if name == "NATIVE_APP" or name in self.blank:
                     continue
                 try:
                     self.driver.switch_to.context(name)
                     opened, state = self.driver.execute_script("return [performance.getEntriesByType('navigation')[0].name, document.visibilityState]")
                 except Exception as error:  # noqa: BLE001 — a page that is still loading
-                    print(f"  {name}: {type(error).__name__}", flush=True)
+                    print(f"  {name}: {type(error).__name__} {str(error)[:120]}", flush=True)
                     continue
                 if opened == address and state == "visible":
                     return name
@@ -1280,13 +1299,13 @@ class Run:
         settings = "//aside[contains(@class,'m1d-sidebar--mobile-open')]//button[contains(normalize-space(),'Настройки')]"
         home, chat = "/home", "/project"
         flows = {
+            "files, reload": [(menu, "/home menu"), (label, chat), (files, "/project panel"), ("reload", chat), ("Back", home), ("look", home)],
+            "menu, reload": [(menu, "/home menu"), ("reload", home), ("look", home)],
             "nothing opened": [("look", home)],
             "menu, X": [(menu, "/home menu"), (".m1d-sidebar--mobile-open .m1d-mobile-menu", home), ("look", home)],
             "menu, Back": [(menu, "/home menu"), ("Back", home), ("look", home)],
             "chat, files, X": [(menu, "/home menu"), (label, chat), (files, "/project panel"), (close, chat), ("Back", home), ("look", home), ("Forward", chat), ("Back", home), ("look", home)],
             "settings": [(menu, "/home menu"), (settings, "/home/settings dialog"), ("Back", home), ("look", home), ("Forward", "/home/settings dialog"), ("Back", home), ("look", home)],
-            "files, reload": [(menu, "/home menu"), (label, chat), (files, "/project panel"), ("reload", chat), ("Back", home), ("look", home)],
-            "menu, reload": [(menu, "/home menu"), ("reload", home), ("look", home)],
         }
         bad = 0
         for number, (flow, steps) in enumerate(flows.items()):
@@ -1331,6 +1350,7 @@ class Run:
             finally:  # the proxy speaks HTTP/1.1: six tabs with an open event stream take every connection Safari allows to one host
                 try:
                     self.driver.get("about:blank")
+                    self.blank += (self.driver.current_context,)
                 except Exception as error:  # noqa: BLE001
                     print(f"{name}: about:blank {type(error).__name__}", flush=True)
         print(f"{tag}: wrong {bad}, {len(flows)} flows", flush=True)
@@ -1783,6 +1803,21 @@ def main() -> int:
     driver = webdriver.Remote("http://127.0.0.1:4723", options=options)
     run = Run(out, driver)
     run.udid = udid
+
+    def save() -> None:
+        (out / "measure.json").write_text(json.dumps(run.rows, ensure_ascii=False, indent=1))
+        log = out / "appium.log"  # it keeps the arguments of every script, the password too
+        if log.exists():
+            log.write_text(log.read_text(errors="replace").replace(auth["password"], "***"))
+
+    def late() -> None:  # the job's own limit would throw the screenshots away
+        print("time is up", flush=True)
+        save()
+        os._exit(0)
+
+    limit = threading.Timer(28 * 60, late)
+    limit.daemon = True
+    limit.start()
     try:
         tags = os.environ.get("VARIANTS", "stage,fix").split(",")
         if os.environ.get("SWAP_FLAG"):
@@ -1863,11 +1898,9 @@ def main() -> int:
         (out / "failure.txt").write_text(driver.execute_script("return location.href + '\\n' + document.body.innerText.slice(0, 2000)"))
         raise
     finally:
-        (out / "measure.json").write_text(json.dumps(run.rows, ensure_ascii=False, indent=1))
+        limit.cancel()
         driver.quit()
-        log = out / "appium.log"  # it keeps the arguments of every script, the password too
-        if log.exists():
-            log.write_text(log.read_text(errors="replace").replace(auth["password"], "***"))
+        save()
     return 0
 
 
