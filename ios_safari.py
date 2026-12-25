@@ -652,11 +652,12 @@ class Run:
             hosted: document.documentElement.style.getPropertyValue('--m1-hosted-top') + ' ' + document.documentElement.style.getPropertyValue('--m1-hosted-height'), short: document.documentElement.hasAttribute('data-m1-short'),
             bar: px(q('.m1d-sidebar')), header: px(q('.m1d-project-header')), messages: px(q('.m1d-chat-scroll')), last: px(last), field: px(field), send: px(q('[aria-label="Отправить запрос"]')), tools: px(q('.m1d-composer-tools')),
             list, error: px(q('.m1d-project-error, .m1d-error-toast')), close: px(q('.m1d-project-error button, .m1d-error-toast button')), text: field.value, focus: document.activeElement.id});"""
-        def see(step: str) -> None:
+        def see(step: str) -> dict:
             info = json.loads(self.driver.execute_script(look))
             self.driver.get_screenshot_as_file(str(self.out / f"{len(self.rows):02d}-{tag}-{step.replace(' ', '-').replace(',', '')}.png"))
             self.rows.append({"step": f"{tag}-{step}", **info})
             print(f"{tag} {step}: {json.dumps(info, ensure_ascii=False)}", flush=True)
+            return info
         def turn(side: str) -> None:
             self.driver.orientation = side
             time.sleep(4)
@@ -688,19 +689,19 @@ class Run:
             time.sleep(3)
             see(f"{page} not sent, 3 s later")
             self.tap(field)  # the tap on the button closed the keyboard: only now does the error share the screen with it
-            see(f"{page} not sent, the field again")
+            info = see(f"{page} not sent, the field again")
             close = ".m1d-project-error button, .m1d-error-toast button"
-            try:
+            shown, _, height = str(info["close"]).partition(" of ")
+            if height and int(shown) * 2 > int(height):
                 self.click(close)
-            except Exception as failure:  # off the screen
-                print(f"{tag} {page} Close cannot be tapped: {type(failure).__name__}", flush=True)
+            else:  # a tap there would land in the address bar
+                print(f"{tag} {page} Close is off the screen: {info['close']}", flush=True)
             see(f"{page} error closed")
-            self.driver.execute_script("document.querySelector(arguments[0])?.click()", close)  # when the tap did not reach it
-            self.tap(field)
-            see(f"{page} keyboard again")
+            self.driver.execute_script("document.querySelector(arguments[0])?.click()", close)  # when there was nothing to tap
             self.dismiss_native("Done")
             see(f"{page} keyboard closed")
             self.tap(field)
+            see(f"{page} keyboard again")
             turn("PORTRAIT")
             see(f"{page} turned with the keyboard")
             self.dismiss_native("Done")
