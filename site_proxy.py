@@ -1,4 +1,4 @@
-"""HTTPS stand-in for the site on the runner: relays every request to the real server, and while FLAG exists serves the page and /assets from DIST.
+"""HTTPS stand-in for the site on the runner: relays every request to the real server, and while FLAG exists serves the page and /assets from DIST (or from its folder named in FLAG).
 
 Usage: site_proxy.py HOST IP DIST FLAG CERT KEY. Page rule as the hosted server: GET outside api/, health/, auth/ gets index.html with the hosted meta.
 """
@@ -14,7 +14,6 @@ import time
 
 HOST, IP, DIST, FLAG, CERT, KEY = sys.argv[1:7]
 dist = pathlib.Path(DIST)
-index = (dist / "index.html").read_text().replace("</head>", '<meta name="deh-runtime" content="hosted"></head>', 1).encode()
 TYPES = {".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
 HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer", "content-length", "alt-svc"}
 upstream_tls = ssl.create_default_context()
@@ -35,12 +34,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if self.command != "GET" or not os.path.exists(FLAG) or path.startswith(("/api/", "/health/", "/auth/")):
             return None
+        build = dist / pathlib.Path(FLAG).read_text().strip()
         if path.startswith("/assets/"):
-            file = dist / path.lstrip("/")
+            file = build / path.lstrip("/")
             return (file.read_bytes(), TYPES.get(file.suffix, "application/octet-stream")) if file.is_file() else None
         if "." in path.rsplit("/", 1)[-1]:
             return None
-        return index, "text/html; charset=utf-8"
+        index = (build / "index.html").read_text().replace("</head>", '<meta name="deh-runtime" content="hosted"></head>', 1)
+        return index.encode(), "text/html; charset=utf-8"
 
     def handle_one(self) -> None:
         path, start = self.path.split("?")[0], time.time()
