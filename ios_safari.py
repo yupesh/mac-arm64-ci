@@ -340,7 +340,7 @@ class Run:
     blank: tuple[str, ...] = ()
 
     def load(self, fix: bool) -> None:
-        self.driver.get(URL)
+        self.driver.get(URL + "home")  # the bare address opens the last chat when it has a draft
         self.wait_for("#home-message")
         time.sleep(3)
         if self.extra:
@@ -608,14 +608,18 @@ class Run:
     def land(self, tag: str) -> None:
         """BG-0514: a phone in landscape with the keyboard open — what is left on the screen on the home page and in a chat."""
         self.swap(tag)
+        # On iOS the coordinates of a page shifted by the keyboard start at the top of the visible area, where the app starts too.
         look = """
-          const vv = visualViewport, top = vv.offsetTop, end = top + vv.height, q = (s) => [...document.querySelectorAll(s)].find((e) => e.getClientRects().length);
-          const px = (e, box) => { if (!e) return -1; const b = e.getBoundingClientRect(), c = box ? box.getBoundingClientRect() : {top, bottom: end}; return Math.max(0, Math.round(Math.min(b.bottom, c.bottom, end) - Math.max(b.top, c.top, top))); };
-          const list = q('.m1d-chat-scroll'), last = [...document.querySelectorAll('.m1d-chat-scroll .markdown-content')].pop(), field = q('#project-message, #home-message'), send = q('[aria-label="Отправить запрос"]');
-          const app = q('.m1d-app').getBoundingClientRect(), failed = q('.m1d-chat-banners, .m1d-error-toast');
-          return JSON.stringify({visible: Math.round(vv.height), offset: Math.round(top), scale: +vv.scale.toFixed(2), page: Math.round(vv.pageTop), scrolled: Math.round(scrollY), app: [Math.round(app.top), Math.round(app.bottom)],
-            hosted: document.documentElement.style.getPropertyValue('--m1-hosted-top') + ' ' + document.documentElement.style.getPropertyValue('--m1-hosted-height'), error: failed ? `${Math.round(failed.getBoundingClientRect().height)} of ${failed.scrollHeight}` : null, short: document.documentElement.hasAttribute('data-m1-short'), bar: px(q('.m1d-sidebar')), header: px(q('.m1d-project-header')),
-            messages: px(list), last: last ? `${px(last, list)} of ${Math.round(last.getBoundingClientRect().height)}` : null, field: `${px(field)} of ${Math.round(field.getBoundingClientRect().height)}`, send: `${px(send)} of ${Math.round(send.getBoundingClientRect().height)}`, text: field.value, focus: document.activeElement.id});"""
+          const vv = visualViewport, q = (s) => [...document.querySelectorAll(s)].find((e) => e.getClientRects().length), app = q('.m1d-app').getBoundingClientRect(), top = app.top, end = app.top + vv.height;
+          const px = (e) => { if (!e) return -1; const b = e.getBoundingClientRect(); let t = Math.max(b.top, top), d = Math.min(b.bottom, end);
+            for (let p = e.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== 'visible' && !['HTML', 'BODY'].includes(p.tagName)) { const c = p.getBoundingClientRect(); t = Math.max(t, c.top); d = Math.min(d, c.bottom); }
+            return `${Math.max(0, Math.round(d - t))} of ${Math.round(b.height)}`; };
+          const last = [...document.querySelectorAll('.m1d-chat-scroll .markdown-content')].pop(), field = q('#project-message, #home-message'), menu = q('#composer-suggestions'), rows = menu ? [...menu.querySelectorAll('[role=option]')] : [];
+          let list = null; if (rows.length) { menu.scrollTop = 0; list = `${rows.length} rows, first ${px(rows[0])}`; menu.scrollTop = 9999; list += `, last ${px(rows.at(-1))}`; menu.scrollTop = 0; }
+          return JSON.stringify({visible: Math.round(vv.height), offset: Math.round(vv.offsetTop), scale: +vv.scale.toFixed(2), scrolled: Math.round(scrollY), app: [Math.round(app.top), Math.round(app.bottom)],
+            hosted: document.documentElement.style.getPropertyValue('--m1-hosted-top') + ' ' + document.documentElement.style.getPropertyValue('--m1-hosted-height'), short: document.documentElement.hasAttribute('data-m1-short'),
+            bar: px(q('.m1d-sidebar')), header: px(q('.m1d-project-header')), messages: px(q('.m1d-chat-scroll')), last: px(last), field: px(field), send: px(q('[aria-label="Отправить запрос"]')), tools: px(q('.m1d-composer-tools')),
+            list, error: px(q('.m1d-project-error, .m1d-error-toast')), close: px(q('.m1d-project-error button, .m1d-error-toast button')), text: field.value, focus: document.activeElement.id});"""
         def see(step: str) -> None:
             info = json.loads(self.driver.execute_script(look))
             self.driver.get_screenshot_as_file(str(self.out / f"{len(self.rows):02d}-{tag}-{step.replace(' ', '-').replace(',', '')}.png"))
@@ -625,7 +629,9 @@ class Run:
             self.driver.orientation = side
             time.sleep(4)
         turn("PORTRAIT")
-        self.load(False)
+        self.driver.get(URL + "home")  # the bare address opens the last chat when it has a draft
+        self.wait_for("#home-message")
+        time.sleep(3)
         self.driver.execute_script(HOOKS)
         for field, opened in (("#home-message", True), ("#project-message", False)):
             if not opened and not self.fresh(tag):
@@ -634,27 +640,33 @@ class Run:
             page = "home" if opened else "chat"
             if not opened:
                 self.to_bottom()
-            for attempt in (1, 2):
-                turn("LANDSCAPE")
-                see(f"{page} {attempt} landscape")
-                self.tap(field)
-                see(f"{page} {attempt} keyboard")
-                self.native(("q", "Q"), f"{tag}-keys")
-                see(f"{page} {attempt} typed")
-                if attempt == 1 and not opened:  # HOOKS refuse the message: nothing reaches the server
-                    self.driver.execute_script(POST_SEND)
-                    time.sleep(3)
-                    see(f"{page} {attempt} not sent")
-                    self.driver.execute_script("document.querySelector('.m1d-project-error button')?.click()")
-                if attempt == 1:
-                    self.dismiss_native("Done")
-                    see(f"{page} {attempt} keyboard closed")
-                    turn("PORTRAIT")
-                else:
-                    turn("PORTRAIT")
-                    see(f"{page} {attempt} turned with the keyboard")
-                    self.dismiss_native("Done")
-                    see(f"{page} {attempt} portrait")
+            turn("LANDSCAPE")
+            see(f"{page} landscape")
+            self.tap(field)
+            see(f"{page} keyboard")
+            self.native(("q", "Q"), f"{tag}-keys")
+            see(f"{page} typed")
+            self.driver.execute_script(POST_FILL, field, "/")
+            time.sleep(1.5)
+            see(f"{page} commands")
+            self.driver.execute_script(POST_FILL, field, "Отчёт")
+            time.sleep(1)
+            self.driver.execute_script(POST_SEND)  # HOOKS refuse the message: nothing reaches the server
+            time.sleep(3)
+            see(f"{page} not sent")
+            self.driver.execute_script("document.querySelector('.m1d-project-error button, .m1d-error-toast button')?.click()")
+            time.sleep(1.5)
+            see(f"{page} error closed")
+            self.dismiss_native("Done")
+            see(f"{page} keyboard closed")
+            self.tap(field)
+            see(f"{page} keyboard again")
+            turn("PORTRAIT")
+            see(f"{page} turned with the keyboard")
+            self.dismiss_native("Done")
+            see(f"{page} portrait")
+            self.driver.execute_script(POST_FILL, field, "")
+            time.sleep(1)
         turn("PORTRAIT")
 
     def visible(self, selector: str) -> str | None:
