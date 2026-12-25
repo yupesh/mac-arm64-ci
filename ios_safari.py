@@ -1308,6 +1308,22 @@ class Run:
         print("opened by taps", steps, ready, flush=True)
         return ready
 
+    def lost_chat(self, name: str) -> bool:
+        """The chat of the tab is gone after a reload and Home is shown: after Back the address must stand still (the page once went back and forth without end)."""
+        self.driver.execute_script("""const k = 'deh:view-conversation', v = JSON.parse(sessionStorage.getItem(k));
+            sessionStorage.setItem(k, JSON.stringify({ ...v, conversationId: 'gone', historyEntryId: 'gone' }));""")
+        self.driver.refresh()
+        time.sleep(8)
+        before = self.layer_state(f"{name}-0-reloaded", shot=True)
+        self.go_back("button", f"{name}-1")
+        self.driver.set_script_timeout(10)
+        seen = self.driver.execute_async_script("""const done = arguments[arguments.length - 1], seen = []; let last;
+            const timer = setInterval(() => { const now = `${location.pathname}+${history.state?.layer ?? 0}`; if (now !== last) { seen.push(now); last = now; } }, 5);
+            setTimeout(() => { clearInterval(timer); done(seen); }, 2000);""")
+        good = before.get("path") == "/home" and len(seen) == 1
+        print(f"{'ok' if good else 'WRONG'}: {name} reloaded at {before.get('path')}, after Back {len(seen)} addresses in 2 s: {seen[:4]}", flush=True)
+        return good
+
     def layers(self, tag: str) -> None:
         """BG-0564: Back over an open panel, the menu, a dialog; then the page under it, then a reload (Playwright WebKit crashes there).
 
@@ -1315,11 +1331,11 @@ class Run:
         self.swap(tag)
         files, menu, close = '[aria-label="Файлы"]', ".m1d-mobile-menu", '[aria-label="Закрыть: Файлы"]'
         taps = {"files": [files], "menu": [menu], "help": ['[aria-label="Помощь по вводу сообщения"]'], "closed": [files, close],
-                "reuse": [files, close, menu], "nested": [files, menu]}
+                "reuse": [files, close, menu], "nested": [files, menu], "gone": []}
         chat, home, panel = "chat", "/home", "chat panel"
         wanted = {"closed": [home], "nested": [panel, chat, home]}
         cases = [("tap", what, way) for what, way in (("files", "button"), ("files", "swipe"), ("menu", "button"), ("menu", "swipe"), ("help", "button"),
-                                                     ("closed", "button"), ("closed", "swipe"), ("reuse", "button"), ("nested", "swipe"))]
+                                                     ("closed", "button"), ("closed", "swipe"), ("reuse", "button"), ("nested", "swipe"), ("gone", "button"))]
         cases += [("script", what, "button") for what in ("files", "menu", "help", "closed", "reuse")]
         bad = 0
         for mode, what, way in cases:
@@ -1334,6 +1350,9 @@ class Run:
                 for selector in taps[what]:
                     self.click(selector)
                     time.sleep(2)
+                if what == "gone":
+                    bad += not self.lost_chat(name)
+                    continue
                 self.layer_state(f"{name}-0-open", shot=True)
                 for step, want in enumerate(wanted.get(what, [chat, home]), 1):
                     self.go_back(way, f"{name}-{step}")
