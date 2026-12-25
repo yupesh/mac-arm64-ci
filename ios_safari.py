@@ -687,13 +687,20 @@ class Run:
             see(f"{page} not sent")
             time.sleep(3)
             see(f"{page} not sent, 3 s later")
-            self.driver.execute_script("document.querySelector('.m1d-project-error button, .m1d-error-toast button')?.click()")
-            time.sleep(1.5)
+            self.tap(field)  # the tap on the button closed the keyboard: only now does the error share the screen with it
+            see(f"{page} not sent, the field again")
+            close = ".m1d-project-error button, .m1d-error-toast button"
+            try:
+                self.click(close)
+            except Exception as failure:  # off the screen
+                print(f"{tag} {page} Close cannot be tapped: {type(failure).__name__}", flush=True)
             see(f"{page} error closed")
+            self.driver.execute_script("document.querySelector(arguments[0])?.click()", close)  # when the tap did not reach it
+            self.tap(field)
+            see(f"{page} keyboard again")
             self.dismiss_native("Done")
             see(f"{page} keyboard closed")
             self.tap(field)
-            see(f"{page} keyboard again")
             turn("PORTRAIT")
             see(f"{page} turned with the keyboard")
             self.dismiss_native("Done")
