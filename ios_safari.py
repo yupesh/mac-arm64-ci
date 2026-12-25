@@ -1281,7 +1281,7 @@ class Run:
         home, chat = "/home", "/project"
         flows = {
             "nothing opened": [("look", home)],
-            "menu, X": [(menu, "/home menu"), ('[aria-label="Закрыть меню"]', home), ("look", home)],
+            "menu, X": [(menu, "/home menu"), (".m1d-sidebar--mobile-open .m1d-mobile-menu", home), ("look", home)],
             "menu, Back": [(menu, "/home menu"), ("Back", home), ("look", home)],
             "chat, files, X": [(menu, "/home menu"), (label, chat), (files, "/project panel"), (close, chat), ("Back", home), ("look", home), ("Forward", chat), ("Back", home), ("look", home)],
             "settings": [(menu, "/home menu"), (settings, "/home/settings dialog"), ("Back", home), ("look", home), ("Forward", "/home/settings dialog"), ("Back", home), ("look", home)],
@@ -1323,9 +1323,16 @@ class Run:
                         want += ", layer 0, Back False"
                     bad += got != want
                     print(f"{'ok' if got == want else 'WRONG'}: {name} {flow} {step} {action[-30:]}: {got}, wanted {want}", flush=True)
+                    if action == menu:
+                        print("  button:", self.driver.execute_script("return [...document.querySelectorAll('.m1d-mobile-menu')].map((e) => e.outerHTML).join(' ')")[:300], flush=True)
             except Exception as error:
                 bad += 1
                 print(f"{name} {flow} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+            finally:  # the proxy speaks HTTP/1.1: six tabs with an open event stream take every connection Safari allows to one host
+                try:
+                    self.driver.get("about:blank")
+                except Exception as error:  # noqa: BLE001
+                    print(f"{name}: about:blank {type(error).__name__}", flush=True)
         print(f"{tag}: wrong {bad}, {len(flows)} flows", flush=True)
 
     def look(self, marker: str) -> dict:
