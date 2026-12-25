@@ -1256,13 +1256,21 @@ class Run:
         finally:
             self.driver.switch_to.context(web)
 
-    def new_page(self, before: set, seconds: int) -> str | None:
-        """The web page that was not there before; window_handles keeps an old list, contexts asks Safari."""
-        for _ in range(seconds):
-            time.sleep(1)
-            found = [name for name in self.driver.contexts if name != "NATIVE_APP" and name not in before]
-            if found:
-                return found[-1]
+    def page_in_front(self, address: str) -> str | None:
+        """Switch to the tab on the screen that was opened with this address: taps go to the screen, not to the chosen context."""
+        for _ in range(20):
+            time.sleep(1.5)
+            for name in self.driver.contexts:
+                if name == "NATIVE_APP":
+                    continue
+                try:
+                    self.driver.switch_to.context(name)
+                    opened, state = self.driver.execute_script("return [performance.getEntriesByType('navigation')[0].name, document.visibilityState]")
+                except Exception as error:  # noqa: BLE001 — a page that is still loading
+                    print(f"  {name}: {type(error).__name__}", flush=True)
+                    continue
+                if opened == address and state == "visible":
+                    return name
         return None
 
     def first_page(self, tag: str) -> None:
@@ -1284,20 +1292,14 @@ class Run:
         for number, (flow, steps) in enumerate(flows.items()):
             name = f"{tag}-{number}"
             try:
-                before = set(self.driver.contexts)
-                subprocess.run(["xcrun", "simctl", "openurl", "booted", URL + "home"], check=True, timeout=60)
-                way, page = "openurl", self.new_page(before, 15)
+                # Safari shows the tab that already has this address instead of opening one: every flow has its own.
+                address = f"{URL}home?qa={tag}-{number}"
+                subprocess.run(["xcrun", "simctl", "openurl", "booted", address], check=True, timeout=60)
+                page = self.page_in_front(address)
                 self.driver.get_screenshot_as_file(str(self.out / f"{name}-opened.png"))
-                if page is None:  # the same place in the history: a tab opened by a link without an opener
-                    self.driver.execute_script("const a = document.createElement('a'); a.id = 'qa-tab'; a.href = '/home'; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'TAB';"
-                                               " a.style.cssText = 'position:fixed;top:140px;left:20px;z-index:99999;font-size:40px;background:#fff'; document.body.append(a);")
-                    self.driver.find_element(By.CSS_SELECTOR, "#qa-tab").click()
-                    way, page = "link", self.new_page(before, 15)
-                    self.driver.get_screenshot_as_file(str(self.out / f"{name}-opened-link.png"))
-                print(f"{name}: opened by {way}: {page}, all {self.driver.contexts}", flush=True)
+                print(f"{name}: tab {page}, all {self.driver.contexts}", flush=True)
                 if page is None:
                     raise RuntimeError("no new tab")
-                self.driver.switch_to.context(page)
                 self.wait_for("#home-message")
                 time.sleep(3)
                 start = self.driver.execute_script("return history.length")
@@ -1318,7 +1320,7 @@ class Run:
                     got = " ".join([str(row.get("path"))] + [part for part in ("panel", "menu", "dialog") if row.get(part)])
                     if action == "look":  # at rest on the first page there is nothing to go back to, as without the fix
                         got += f", layer {row.get('layer')}, Back {self.can_go('BackButton')}"
-                        want += ", layer 0, Back " + ("False" if way == "openurl" else got.rsplit(" ", 1)[1])  # Back of a tab opened by a link closes it
+                        want += ", layer 0, Back False"
                     bad += got != want
                     print(f"{'ok' if got == want else 'WRONG'}: {name} {flow} {step} {action[-30:]}: {got}, wanted {want}", flush=True)
             except Exception as error:
