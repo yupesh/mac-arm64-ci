@@ -414,12 +414,12 @@ class Run:
         return self.driver.execute_script("return !!document.querySelector('#project-message')")
 
     def swap(self, tag: str) -> None:
-        """build — the page and assets come from the branch build through site_proxy.py; site — the real server."""
+        """build — the page and assets come from the branch build through site_proxy.py, build2 — from its folder 2; site — the real server."""
         if not os.environ.get("SWAP_FLAG"):
             return
         flag = pathlib.Path(os.environ["SWAP_FLAG"])
         if tag.startswith("build"):
-            flag.touch()
+            flag.write_text(re.match(r"build(\d*)", tag)[1])
         else:
             flag.unlink(missing_ok=True)
 
@@ -682,6 +682,9 @@ class Run:
             self.driver.execute_script(POST_FILL, field, "/")
             time.sleep(1.5)
             see(f"{page} commands")
+            self.driver.execute_script(POST_FILL, field, "Проверь отчёт,\nсводку\nи план")
+            time.sleep(1)
+            see(f"{page} three lines")
             self.driver.execute_script(POST_FILL, field, "Отчёт")
             time.sleep(1)
             self.click('[aria-label="Отправить запрос"]')  # a real tap: does the focus stay in the field? HOOKS refuse the message, nothing reaches the server
@@ -702,6 +705,12 @@ class Run:
             see(f"{page} keyboard closed")
             self.tap(field)
             see(f"{page} keyboard again")
+            self.driver.background_app(3)
+            time.sleep(3)
+            see(f"{page} after another app")
+            self.dismiss_native("Done")
+            see(f"{page} after another app, closed")
+            self.tap(field)
             turn("PORTRAIT")
             see(f"{page} turned with the keyboard")
             self.dismiss_native("Done")
@@ -1380,6 +1389,36 @@ class Run:
                 print(f"{name} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
         print(f"{tag}: wrong {bad} of {len(cases)} cases", flush=True)
 
+    def swipes(self, tag: str) -> None:
+        """BG-0564: the account menu is open. What Safari tells the page during the edge swipe, a tap and a scroll, at the edge and away from it, and what is left open."""
+        self.swap(tag)
+        record = """window.__ev = []; for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'touchcancel', 'click', 'scroll', 'popstate'])
+          window.addEventListener(t, (e) => { const p = (e.changedTouches && e.changedTouches[0]) || e, last = window.__ev[window.__ev.length - 1], open = document.querySelector('.m1d-user-dropdown') ? 'open' : 'closed';
+            const row = {t, at: Math.round(performance.now()), x: Math.round(p.clientX ?? -1), y: Math.round(p.clientY ?? -1), open, n: 1};
+            if (last && last.t === t && t !== 'popstate') { last.n += 1; last.to = [row.x, row.y]; } else window.__ev.push(row); }, true);"""
+        drag = lambda x, y, to_x, to_y: self.driver.execute_script("mobile: dragFromToForDuration", {"duration": 0.1, "fromX": x, "fromY": y, "toX": to_x, "toY": to_y})
+        acts = {"swipe": lambda: drag(1, 420, 330, 420), "tap at the edge": lambda: self.driver.execute_script("mobile: tap", {"x": 12, "y": 420}), "tap": lambda: self.driver.execute_script("mobile: tap", {"x": 200, "y": 420}),
+                "scroll at the edge": lambda: drag(20, 300, 20, 480), "scroll": lambda: drag(200, 300, 200, 480)}
+        for name, act in acts.items():
+            try:
+                self.load(False)
+                if not self.open_chat_by_taps():
+                    print(f"{tag} {name}: no saved chat to open", flush=True)
+                    continue
+                time.sleep(2)
+                self.click('[aria-label^="Меню аккаунта"]')
+                time.sleep(1)
+                self.driver.execute_script(record)
+                before = json.loads(self.driver.execute_script(LAYER))
+                act()
+                time.sleep(2.5)
+                after = json.loads(self.driver.execute_script(LAYER))
+                events = self.driver.execute_script("return (window.__ev || []).map((e) => `${e.at} ${e.t} ${e.x},${e.y}${e.to ? ` … ${e.to} (${e.n})` : ''} ${e.open}`).join('; ')")
+                print(f"{tag} {name}: layer {before['layer']}, account {before['account']} -> {after['path']} chat {bool(after['chat'])}, layer {after['layer']}, account {after['account']} | {events}", flush=True)
+                self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{name.replace(' ', '-')}.png"))
+            except Exception as error:
+                print(f"{tag} {name} failed: {type(error).__name__} {str(error)[:200]}", flush=True)
+
     def can_go(self, label: str) -> bool | None:
         """Whether Safari's own Back or Forward button is active; None when it is not on the screen."""
         web = self.driver.current_context
@@ -1994,6 +2033,8 @@ def main() -> int:
                     run.backs(tag)
                 elif tag.endswith("-layer"):
                     run.layers(tag)
+                elif tag.endswith("-swipe"):
+                    run.swipes(tag)
                 elif tag.endswith("-first"):
                     run.first_page(tag)
                 elif tag.endswith("-land"):
