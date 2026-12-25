@@ -683,9 +683,10 @@ class Run:
             see(f"{page} commands")
             self.driver.execute_script(POST_FILL, field, "Отчёт")
             time.sleep(1)
-            self.driver.execute_script(POST_SEND)  # HOOKS refuse the message: nothing reaches the server
-            time.sleep(3)
+            self.click('[aria-label="Отправить запрос"]')  # a real tap: does the focus stay in the field? HOOKS refuse the message, nothing reaches the server
             see(f"{page} not sent")
+            time.sleep(3)
+            see(f"{page} not sent, 3 s later")
             self.driver.execute_script("document.querySelector('.m1d-project-error button, .m1d-error-toast button')?.click()")
             time.sleep(1.5)
             see(f"{page} error closed")
