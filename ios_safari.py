@@ -300,6 +300,38 @@ def photos(udid: str, out: pathlib.Path) -> None:
     subprocess.run(["xcrun", "simctl", "addmedia", udid, str(out / "photo1.jpg"), str(out / "photo2.jpg")], check=True)
 
 
+TURN_MODE = """
+  // BG-0514: the short layout as it is, without it, one half of it, or applied after the turn has ended.
+  const root = document.documentElement, plain = Element.prototype.toggleAttribute;
+  if (!window.__turnLog) {
+    window.__turnLog = [];
+    const note = (what) => window.__turnLog.push(`${Math.round(performance.now())} ${what} vv ${Math.round(visualViewport.width)}x${Math.round(visualViewport.height)}+${Math.round(visualViewport.offsetTop)} page ${root.clientWidth}x${root.clientHeight} inner ${innerHeight} y ${Math.round(scrollY)} ${document.activeElement.id || document.activeElement.tagName}`);
+    visualViewport.addEventListener('resize', () => note('vv'));
+    window.addEventListener('resize', () => note('win'));
+    window.addEventListener('orientationchange', () => note('turn'));
+    document.addEventListener('focusin', () => note('focusin'));
+    document.addEventListener('focusout', () => note('focusout'));
+    root.toggleAttribute = (name, on) => {
+      if (name !== 'data-m1-short') return plain.call(root, name, on);
+      const mode = window.__turnMode, put = () => plain.call(root, {bars: 'data-short-bars', sizes: 'data-short-sizes'}[mode] || name, on);
+      if (mode === 'off') return false;
+      if (mode === 'late') { clearTimeout(window.__turnLate); window.__turnLate = setTimeout(put, 700); return on; }
+      return put();
+    };
+    const css = document.createElement('style');
+    css.textContent = `[data-short-bars] :is(.m1d-sidebar:not(.m1d-sidebar--mobile-open), .m1d-project-header, .m1d-home-hero > h1, .m1d-hosted-actions) { display: none; }
+      [data-short-sizes] .m1d-home-main { padding-block: 4px; } [data-short-sizes] .m1d-home-hero { margin-bottom: 0; }
+      [data-short-sizes] :is(.m1d-composer-input, .m1d-composer-input textarea) { min-height: 40px; }
+      [data-short-sizes] .m1d-composer-input textarea { height: 40px; padding-block: 8px; } [data-short-sizes] .m1d-composer-tools { flex-flow: row nowrap; }`;
+    document.head.append(css);
+  }
+  clearTimeout(window.__turnLate);
+  for (const name of ['data-m1-short', 'data-short-bars', 'data-short-sizes']) root.removeAttribute(name);
+  window.__turnMode = arguments[0];"""
+TURN_SEEN = """
+  const vv = visualViewport, root = document.documentElement, app = document.querySelector('.m1d-app').getBoundingClientRect(), tools = document.querySelector('.m1d-composer-tools').getBoundingClientRect(), log = window.__turnLog.splice(0);
+  return JSON.stringify({visible: Math.round(vv.height), offset: Math.round(vv.offsetTop), page: `${root.clientWidth}x${root.clientHeight}`, inner: innerHeight, y: Math.round(scrollY),
+    short: ['data-m1-short', 'data-short-bars', 'data-short-sizes'].filter((name) => root.hasAttribute(name)).join(), focus: document.activeElement.id, tools: Math.round(tools.bottom - app.top), log});"""
 LAYER = """const seen = (s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).length;
 return JSON.stringify({path: location.pathname, entries: history.length, tapped: navigator.userActivation && navigator.userActivation.isActive, layer: history.state && history.state.layer || 0, panel: seen('.m1d-docked-panel'),
   menu: seen('.m1d-sidebar--mobile-open'), dialog: document.querySelectorAll('dialog[open]').length, root: document.getElementById('root')?.childElementCount ?? null,
@@ -668,6 +700,49 @@ class Run:
             self.driver.execute_script(POST_FILL, field, "")
             time.sleep(1)
         turn("PORTRAIT")
+
+    def turns(self, tag: str) -> None:
+        """BG-0514: turn the phone with the keyboard open. Safari must go on telling the page how much of it the keyboard covers."""
+        self.swap(tag)
+        self.driver.orientation = "PORTRAIT"
+        self.load(False)
+        self.driver.execute_script(HOOKS)
+        wrong, logs = {}, set()
+        def turn(side: str) -> dict:
+            self.driver.orientation = side
+            time.sleep(4)
+            return json.loads(self.driver.execute_script(TURN_SEEN))
+        def cycle(name: str, mode: str, field: str) -> None:
+            self.driver.execute_script(TURN_MODE, mode)
+            turn("LANDSCAPE")
+            self.tap(field)
+            steps = [("opened", json.loads(self.driver.execute_script(TURN_SEEN)))]
+            for side in ("PORTRAIT", "LANDSCAPE", "PORTRAIT"):
+                steps.append((side.lower(), turn(side)))
+            bad = [step for step, seen in steps if seen["focus"] == field[1:] and seen["visible"] > (600 if step == "portrait" else 300)]
+            wrong.setdefault(name, []).append(len(bad))
+            if bad:
+                self.driver.get_screenshot_as_file(str(self.out / f"{tag}-{name.replace(' ', '-')}-{len(wrong[name])}.png"))
+            show = (name, bool(bad)) not in logs
+            logs.add((name, bool(bad)))
+            for step, seen in steps:
+                log = seen.pop("log")
+                self.rows.append({"step": f"{tag} {name} {step}", **seen, "log": log})
+                if show:
+                    print(f"  {tag} {name} {step}: {seen}", *(f"\n      {line}" for line in log), flush=True)
+            print(f"{tag} {name}: {'WRONG ' + ', '.join(bad) if bad else 'ok'} | " + " ".join(f"{seen['visible']}{'s' if seen['short'] else ''}" for _, seen in steps), flush=True)
+            self.dismiss_native("Done")
+            self.blur()
+        modes = ("full", "off", "bars", "sizes", "late") if tag.startswith("build") else ("full",)
+        for _ in range(4):
+            for mode in modes:
+                cycle(f"home {mode}", mode, "#home-message")
+        self.driver.orientation = "PORTRAIT"
+        if self.fresh(tag):
+            for _ in range(3):
+                cycle("chat full", "full", "#project-message")
+        self.driver.orientation = "PORTRAIT"
+        print(f"{tag} wrong: {json.dumps(wrong)}", flush=True)
 
     def visible(self, selector: str) -> str | None:
         """Mark the visible element matching selector with an id for a native tap; the id, or None."""
@@ -1890,6 +1965,8 @@ def main() -> int:
                     run.first_page(tag)
                 elif tag.endswith("-land"):
                     run.land(tag)
+                elif tag.endswith("-turn"):
+                    run.turns(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
                 elif tag.endswith("-close"):
