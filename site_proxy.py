@@ -10,6 +10,7 @@ import socket
 import socketserver
 import ssl
 import sys
+import time
 
 HOST, IP, DIST, FLAG, CERT, KEY = sys.argv[1:7]
 dist = pathlib.Path(DIST)
@@ -28,7 +29,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args) -> None:
-        sys.stderr.write(f"{self.command} {self.path.split('?')[0]} {args[1] if len(args) > 1 else ''} {'swap' if getattr(self, 'swapped', False) else ''}\n")
+        sys.stderr.write(f"{time.strftime('%H:%M:%S')} {self.command} {self.path.split('?')[0]} {args[1] if len(args) > 1 else ''} {'swap' if getattr(self, 'swapped', False) else ''}\n")
 
     def local(self) -> tuple[bytes, str] | None:
         path = self.path.split("?")[0]
@@ -42,6 +43,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return index, "text/html; charset=utf-8"
 
     def handle_one(self) -> None:
+        path, start = self.path.split("?")[0], time.time()
+        sys.stderr.write(f"{time.strftime('%H:%M:%S')} > {self.command} {path} from {self.client_address[1]}\n")
+        try:
+            self.relay()
+        finally:
+            sys.stderr.write(f"{time.strftime('%H:%M:%S')} < {self.command} {path} from {self.client_address[1]} {time.time() - start:.1f} s\n")
+
+    def relay(self) -> None:
         own = self.local()
         if own:
             self.swapped = True
