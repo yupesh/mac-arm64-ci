@@ -84,11 +84,16 @@ def check(name: str, open_url) -> None:
 
 
 def navigation(name: str, open_url) -> None:
-    start = time.time()
-    open_url(f"http://127.0.0.1:8123/nav?run=n{int(start)}")
-    while time.time() - start < 40 and not any("way=nav" in p and "what=done" in p for t, p in SEEN if t > start):
-        time.sleep(0.3)
-    said = [urllib.parse.parse_qs(p.split("?")[1]) for t, p in SEEN if t > start and "way=nav" in p]
+    said: list[dict[str, list[str]]] = []
+    for _ in range(4):  # The first address after the start of a simulator may time out.
+        start = time.time()
+        open_url(f"http://127.0.0.1:8123/nav?run=n{int(start)}")
+        asked = time.time()
+        while time.time() - asked < 30 and not any("way=nav" in p and "what=done" in p for t, p in SEEN if t > start):
+            time.sleep(0.3)
+        said = [urllib.parse.parse_qs(p.split("?")[1]) for t, p in SEEN if t > start and "way=nav" in p]
+        if said:
+            break
     print(f"== {name}, {said[0]['v'][0] if said else 'said nothing'}", *(s["what"][0] for s in said), sep="\n   ", flush=True)
 
 
@@ -109,10 +114,11 @@ def main() -> int:
         subprocess.run(["xcrun", "simctl", "bootstatus", phone["udid"], "-b"], check=True, stdout=subprocess.DEVNULL)
         open_url = lambda url: subprocess.run(["xcrun", "simctl", "openurl", phone["udid"], url], check=False)
         navigation(runtime.split(".")[-1], open_url)
-        if n == 0:
+        if n == 0 and "crash" in sys.argv:
             check(runtime.split(".")[-1], open_url)
         subprocess.run(["xcrun", "simctl", "shutdown", phone["udid"]], check=False)
-    check("mac Safari", mac)
+    if "crash" in sys.argv:
+        check("mac Safari", mac)
     return 0
 
 
