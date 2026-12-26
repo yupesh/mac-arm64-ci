@@ -691,6 +691,10 @@ class Run:
             see(f"{page} not sent")
             time.sleep(3)
             see(f"{page} not sent, 3 s later")
+            if opened:  # BG-0582: the second refusal finds the page scrolled down to the button
+                self.click('[aria-label="Отправить запрос"]')
+                time.sleep(3)
+                see(f"{page} not sent twice")
             self.tap(field)  # the tap on the button closed the keyboard: only now does the error share the screen with it
             info = see(f"{page} not sent, the field again")
             close = ".m1d-project-error button, .m1d-error-toast button"
