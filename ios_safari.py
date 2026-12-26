@@ -1951,8 +1951,17 @@ def main() -> int:
     auth = json.loads(os.environ.pop("QA_AUTH"))
     udid, name, version = simulator()
     print("simulator", name, version, flush=True)
-    subprocess.run(["xcrun", "simctl", "boot", udid], check=False)
-    subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL)
+    for attempt in (1, 2, 3):  # A start that hangs once took the whole 45 minutes of the job.
+        try:
+            subprocess.run(["xcrun", "simctl", "boot", udid], check=False, timeout=300)
+            subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, stdout=subprocess.DEVNULL, timeout=420)
+            break
+        except subprocess.TimeoutExpired:
+            print(f"the simulator did not start, attempt {attempt}", flush=True)
+            subprocess.run(["killall", "-9", "com.apple.CoreSimulator.CoreSimulatorService"], check=False)
+            time.sleep(10)
+    else:
+        raise SystemExit("the simulator does not start")
     if os.environ.get("PROXY_CA"):
         subprocess.run(["xcrun", "simctl", "keychain", udid, "add-root-cert", os.environ["PROXY_CA"]], check=True)
     if "-rk" in os.environ.get("VARIANTS", "") or "-acc" in os.environ.get("VARIANTS", ""):
