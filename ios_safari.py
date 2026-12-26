@@ -1451,6 +1451,7 @@ class Run:
         self.swap(tag)
         menu, label, files, close = '[aria-label="Открыть меню"]', ".m1d-sidebar--mobile-open button.m1d-project-label", '[aria-label="Файлы"]', '[aria-label="Закрыть: Файлы"]'
         settings = "//aside[contains(@class,'m1d-sidebar--mobile-open')]//button[contains(normalize-space(),'Настройки')]"
+        services = settings.replace("Настройки", "Сервисы")
         main = "//aside[contains(@class,'m1d-sidebar--mobile-open')]//button[@aria-label='На главную' or contains(normalize-space(),'На главную')]"
         shut = '[aria-label="Закрыть настройки"]'
         home, chat = "/home", "/project"
@@ -1458,6 +1459,8 @@ class Run:
             "settings, X": [(menu, "/home menu"), (settings, "/home/settings dialog"), (shut, home), ("look", home)],
             "chat, home, settings, X": [(menu, "/home menu"), (label, chat), (menu, "/project menu"), (main, home), (menu, "/home menu"), (settings, "/home/settings dialog"), (shut, home),
                                         ("Back", chat), ("Back", home), ("look", home)],
+            "services, settings, X": [(menu, "/home menu"), (services, "/project/services"), (menu, "/project/services menu"), (settings, "/home/settings dialog"), (shut, home),
+                                      ("Back", "/project/services"), ("Back", home), ("look", home)],
             "files, reload": [(menu, "/home menu"), (label, chat), (files, "/project panel"), ("reload", chat), ("Back", home), ("look", home)],
             "menu, reload": [(menu, "/home menu"), ("reload", home), ("look", home)],
             "nothing opened": [("look", home)],
