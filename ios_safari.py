@@ -723,6 +723,26 @@ class Run:
             time.sleep(1)
         turn("PORTRAIT")
 
+    def settings(self, tag: str) -> None:
+        """The settings window: can its pane be dragged sideways? WebKit counts the whole text of a select into the width."""
+        self.swap(tag)
+        self.driver.orientation = "PORTRAIT"
+        self.driver.get(URL + "home")
+        self.wait_for("#home-message")
+        time.sleep(3)
+        self.click('[aria-label="Открыть меню"]')
+        time.sleep(1.5)
+        self.driver.execute_script("[...document.querySelectorAll('aside.m1d-sidebar--mobile-open button')].find((e) => e.innerText.trim() === 'Настройки').click();")
+        time.sleep(2)
+        look = """const p = document.querySelector('dialog[open] .m1d-settings-pane'); if (!p) return 'no pane'; const was = [p.scrollWidth, p.clientWidth]; p.scrollLeft = 500; const by = p.scrollLeft;
+          return JSON.stringify({page: [innerWidth, innerHeight], pane: was, scrolledBy: by, selects: [...p.querySelectorAll('select')].map((e) => [e.options[e.selectedIndex]?.text, Math.round(e.getBoundingClientRect().width), [...e.options].map((o) => o.text)])});"""
+        info = self.driver.execute_script(look)
+        self.driver.get_screenshot_as_file(str(self.out / f"{tag}-pane-pushed.png"))
+        print(f"{tag} settings: {info}", flush=True)
+        self.driver.execute_script("document.querySelector('dialog[open] .m1d-settings-pane').scrollLeft = 0;")
+        self.driver.get_screenshot_as_file(str(self.out / f"{tag}-pane.png"))
+        self.rows.append({"step": f"{tag}-settings", "info": info})
+
     def turns(self, tag: str) -> None:
         """BG-0514: turn the phone with the keyboard open. Safari must go on telling the page how much of it the keyboard covers."""
         self.swap(tag)
@@ -2057,6 +2077,8 @@ def main() -> int:
                     run.land(tag)
                 elif tag.endswith("-turn"):
                     run.turns(tag)
+                elif tag.endswith("-set"):
+                    run.settings(tag)
                 elif tag.endswith("-reload"):
                     run.reloads(tag)
                 elif tag.endswith("-close"):
