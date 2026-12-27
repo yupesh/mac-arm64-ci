@@ -734,14 +734,16 @@ class Run:
         time.sleep(1.5)
         self.driver.execute_script("[...document.querySelectorAll('aside.m1d-sidebar--mobile-open button')].find((e) => e.innerText.trim() === 'Настройки').click();")
         time.sleep(2)
-        look = """const p = document.querySelector('dialog[open] .m1d-settings-pane'); if (!p) return 'no pane'; const was = [p.scrollWidth, p.clientWidth]; p.scrollLeft = 500; const by = p.scrollLeft;
-          return JSON.stringify({page: [innerWidth, innerHeight], pane: was, scrolledBy: by, selects: [...p.querySelectorAll('select')].map((e) => [e.options[e.selectedIndex]?.text, Math.round(e.getBoundingClientRect().width), [...e.options].map((o) => o.text)])});"""
-        info = self.driver.execute_script(look)
-        self.driver.get_screenshot_as_file(str(self.out / f"{tag}-pane-pushed.png"))
-        print(f"{tag} settings: {info}", flush=True)
-        self.driver.execute_script("document.querySelector('dialog[open] .m1d-settings-pane').scrollLeft = 0;")
-        self.driver.get_screenshot_as_file(str(self.out / f"{tag}-pane.png"))
-        self.rows.append({"step": f"{tag}-settings", "info": info})
+        look = """const p = document.querySelector('dialog[open] .m1d-settings-pane'); if (!p) return 'no pane'; const was = [p.scrollWidth, p.clientWidth], box = p.getBoundingClientRect(); p.scrollLeft = 500; const by = p.scrollLeft; p.scrollLeft = 0;
+          const left = Math.min(...[...p.querySelectorAll('button, input, select')].map((e) => e.getBoundingClientRect().left));
+          return JSON.stringify({page: [innerWidth, innerHeight], pane: was, scrolledBy: by, cutOnTheLeft: Math.max(0, Math.round(box.left - left)), longest: Math.max(0, ...[...p.querySelectorAll('.m1d-setting-row > div > span')].map((e) => e.textContent.length))});"""
+        for number, section in enumerate(("Тема и цвета", "Выполнение", "Лимиты", "Аккаунт", "Диагностика")):
+            self.driver.execute_script("[...document.querySelectorAll('dialog[open] .m1d-settings-tab')].find((e) => e.innerText.trim() === arguments[0]).click();", section)
+            time.sleep(1)
+            info = self.driver.execute_script(look)
+            self.driver.get_screenshot_as_file(str(self.out / f"{tag}-pane-{number}.png"))
+            print(f"{tag} settings {section}: {info}", flush=True)
+            self.rows.append({"step": f"{tag}-settings-{number}", "info": info})
 
     def turns(self, tag: str) -> None:
         """BG-0514: turn the phone with the keyboard open. Safari must go on telling the page how much of it the keyboard covers."""
