@@ -5,6 +5,7 @@ Playwright's WebKit 26.0 for Linux stops there on an assertion. No sign-in, no o
 """
 import base64
 import http.server
+import importlib
 import json
 import pathlib
 import subprocess
@@ -13,6 +14,7 @@ import threading
 import time
 import urllib.parse
 
+RUN = "sse_gzip"  # The workflow takes no script name: "history" for the checks of this file, or the name of another script.
 SEEN: list[tuple[float, str]] = []
 PICTURE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 PAGE = """<!doctype html><title>t</title><body>page<script>
@@ -130,6 +132,8 @@ def navigation(name: str, open_url) -> None:
 
 
 def main() -> int:
+    if RUN != "history":
+        return importlib.import_module(RUN).main()
     threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8123), Handler).serve_forever, daemon=True).start()
     mac = lambda url: subprocess.run(["open", "-a", "Safari", url], check=False)
     navigation("mac Safari", mac)
