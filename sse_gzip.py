@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,8 @@ http {{ log_format seen '$server_port $uri $status $server_protocol encoding=$se
 access_log {folder}/access.log seen;
 {servers}}}
 """)
+    if "NGINX" not in os.environ and not shutil.which("nginx"):
+        subprocess.run(["brew", "install", "-q", "nginx"], check=True, env={**os.environ, "HOMEBREW_NO_AUTO_UPDATE": "1"}, stdout=subprocess.DEVNULL)
     subprocess.Popen([*shlex.split(os.environ.get("NGINX", "nginx")), "-p", str(folder), "-c", str(folder / "nginx.conf")])
     time.sleep(2)
 
