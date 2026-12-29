@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import pathlib
+import platform
 import shlex
 import shutil
 import subprocess
@@ -135,8 +136,8 @@ def main() -> int:
         return 0
     runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
     print("runtimes", *(f"{r.split('.')[-1]} {len(d)}" for r, d in runtimes.items()), flush=True)
-    began = time.time()
-    for runtime in sorted((r for r in runtimes if "iOS-" in r and any("iPhone" in d["name"] for d in runtimes[r])), key=lambda r: [int(x) for x in r.split("iOS-")[1].split("-")], reverse=True):
+    began, own = time.time(), "iOS-18" if platform.mac_ver()[0].startswith("15") else "iOS-26"
+    for runtime in sorted((r for r in runtimes if "iOS-" in r and any("iPhone" in d["name"] for d in runtimes[r])), key=lambda r: [own in r, *(int(x) for x in r.split("iOS-")[1].split("-"))], reverse=True):
         if time.time() - began > 660:
             print("no time for", runtime, flush=True)
             continue
