@@ -23,11 +23,12 @@ STATE = json.dumps({"state": [f"{n} {base64.b64encode(os.urandom(30)).decode()} 
 PAGE = """<!doctype html><meta name="viewport" content="width=device-width"><title>e</title><body>events<script>
 const run = new URLSearchParams(location.search).get('run'), v = navigator.userAgent.match(/Version\\/[\\d.]+/)?.[0] ?? navigator.userAgent.match(/Chrome\\/\\d+/)?.[0] ?? '?';
 const tell = (what) => fetch('/say?' + new URLSearchParams({run, v, what}), {method: 'POST'});
+let hidden = document.hidden; document.addEventListener('visibilitychange', () => { hidden ||= document.hidden; });
 const line = (list) => { const s = [...list].sort((a, b) => a - b); return s.length ? `${s[s.length >> 1]} / ${s.at(-1)} ms (${s.length})` : 'none'; };
 const read = (port) => new Promise((done) => {
   const late = {big: [], tiny: [], silent: []}, source = new EventSource(`https://localhost:${port}/events`); let sent = 0;
   source.addEventListener('state', (e) => { const now = Date.now(), d = JSON.parse(e.data); late[d.kind].push(now - d.sent); sent = d.sent; if (d.pad.length !== d.size) late.big.push(1e6); });
-  source.onerror = () => { source.close(); done(`big ${line(late.big)}, tiny ${line(late.tiny)}, after the silence ${line(late.silent)}, the end after ${Date.now() - sent} ms`); };
+  source.onerror = () => { source.close(); done(`${hidden ? 'IN THE BACKGROUND ' : ''}big ${line(late.big)}, tiny ${line(late.tiny)}, after the silence ${line(late.silent)}, the end after ${Date.now() - sent} ms`); };
 });
 (async () => {
   await tell('open');
@@ -111,14 +112,14 @@ def ask(name: str, open_url) -> None:
     for _ in range(4):  # The first address after the start of a simulator may time out.
         start = time.time()
         open_url(f"https://localhost:{BASE}/page?run=n{int(start)}")
-        while time.time() - start < (75 if said else 30) and "done" not in said:
+        while time.time() - start < 100 and "done" not in said:  # One page at a time: a second one would send the first to the background.
             time.sleep(0.5)
             here = [urllib.parse.parse_qs(p.split("?")[1]) for t, p in SEEN if t > start]
             said = [s["what"][0] for s in here]
             version = here[0]["v"][0] if here else ""
         if said:
             break
-    print(f"== {name}, {version if said else 'said nothing'}", *said, sep="\n   ", flush=True)
+    print(f"== {name}, {version if said else 'said nothing'}, pages {len({s['run'][0] for s in here})}", *said, sep="\n   ", flush=True)
 
 
 def main() -> int:
