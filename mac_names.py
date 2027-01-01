@@ -105,10 +105,24 @@ def picture(label: str) -> None:
         data.unlink()
 
 
+def start(app: str, url: str) -> None:
+    """Safari by LaunchServices, the others by their own program: «open» waits for Chrome for ever here."""
+    if app == "Safari":
+        subprocess.run(["open", "-a", app, url], check=False, timeout=60)
+        return
+    programs = {"Google Chrome": "Google Chrome", "Microsoft Edge": "Microsoft Edge", "Firefox": "firefox"}
+    profile = f"/tmp/profile-{app.replace(' ', '')}"
+    args = ["-profile", profile, "-url", url] if app == "Firefox" else [
+        f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", url]
+    pathlib.Path(profile).mkdir(exist_ok=True)
+    subprocess.Popen([f"/Applications/{app}.app/Contents/MacOS/{programs[app]}", *args],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def show_page(app: str, run: str) -> bool:
     """The page is open, in front, and gets the keys."""
     step(f"{run}: open")
-    subprocess.run(["open", "-a", app, f"http://127.0.0.1:8123/?run={run}"], check=False, timeout=60)
+    start(app, f"http://127.0.0.1:8123/?run={run}")
     if heard(run, "open", 60) is None:
         print("  ", run, "has not opened", flush=True)
         picture(f"{run}-not-open")
@@ -151,6 +165,35 @@ def choose(app: str, label: str, folder: pathlib.Path) -> None:
         keys("key code 53", "key code 53")
 
 
+def one_browser(app: str, downloads: pathlib.Path) -> None:
+    if not pathlib.Path(f"/Applications/{app}.app").exists():
+        print("==", app, "is not here", flush=True)
+        return
+    if time.time() - BEGAN > 800:
+        print("==", app, "no time left", flush=True)
+        return
+    for folder in ("nfc", "nfd"):
+        choose(app, folder, ROOT / folder)
+    before = set(downloads.iterdir())
+    run = f"{app}-download".replace(" ", "")
+    if show_page(app, run):
+        keys('keystroke "d"')
+        time.sleep(3)
+        if app == "Safari":
+            print("   the question of Safari:", events('tell process "Safari" to click button "Allow" of sheet 1 of window 1')[:160], flush=True)
+            time.sleep(3)
+    fresh = [p for p in set(downloads.iterdir()) - before if not p.name.startswith(".")]
+    print(f"== {app}, a downloaded file: {[form(p.name) for p in fresh]}", flush=True)
+    if not fresh:
+        picture(f"{run}-nothing")
+    else:
+        folder = ROOT / f"down-{app.replace(' ', '')}"
+        folder.mkdir()
+        fresh[0].rename(folder / fresh[0].name)
+        choose(app, "downloaded", folder)
+    script(f'tell application "{app}" to quit')
+
+
 def main() -> int:
     threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8123), Handler).serve_forever, daemon=True).start()
     shutil.rmtree(ROOT, ignore_errors=True)
@@ -161,35 +204,10 @@ def main() -> int:
     downloads = pathlib.Path.home() / "Downloads"
     downloads.mkdir(exist_ok=True)
     subprocess.run(["defaults", "write", "com.google.Chrome", "DefaultBrowserSettingEnabled", "-bool", "false"], check=False)
-    for app in ("Google Chrome", "Safari", "Firefox", "Microsoft Edge"):
-        if not pathlib.Path(f"/Applications/{app}.app").exists():
-            print("==", app, "is not here", flush=True)
-            continue
-        if time.time() - BEGAN > 800:
-            print("==", app, "no time left", flush=True)
-            continue
-        if app == "Google Chrome":
-            # Without the first-run pages.
-            subprocess.run(["open", "-a", app, "--args", "--no-first-run", "--no-default-browser-check"], check=False, timeout=60)
-            time.sleep(6)
-        for folder in ("nfc", "nfd"):
-            choose(app, folder, ROOT / folder)
-        before = set(downloads.iterdir())
-        run = f"{app}-download".replace(" ", "")
-        if show_page(app, run):
-            keys('keystroke "d"')
-            time.sleep(3)
-            if app == "Safari":
-                print("   the question of Safari:", events('tell process "Safari" to click button "Allow" of sheet 1 of window 1')[:160], flush=True)
-                time.sleep(3)
-        fresh = [p for p in set(downloads.iterdir()) - before if not p.name.startswith(".")]
-        print(f"== {app}, a downloaded file: {[form(p.name) for p in fresh]}", flush=True)
-        if not fresh:
-            picture(f"{run}-nothing")
-        else:
-            folder = ROOT / f"down-{app.replace(' ', '')}"
-            folder.mkdir()
-            fresh[0].rename(folder / fresh[0].name)
-            choose(app, "downloaded", folder)
-        script(f'tell application "{app}" to quit')
+    for app in ("Safari", "Google Chrome", "Firefox", "Microsoft Edge"):
+        try:
+            one_browser(app, downloads)
+        except subprocess.TimeoutExpired as error:
+            print("==", app, "gives up:", str(error)[:160], flush=True)
+            picture(f"{app}-gives-up".replace(" ", ""))
     return 0
