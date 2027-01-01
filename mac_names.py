@@ -17,6 +17,7 @@ SEEN: list[dict[str, str]] = []
 NAME = unicodedata.normalize("NFC", "Отчёт за май.txt")
 ROOT = pathlib.Path("/tmp/names")
 PICTURES = 0
+BEGAN = time.time()
 PAGE = """<!doctype html><meta charset="utf-8"><title>names</title><body style="font: 20px sans-serif; height: 90vh"><p>names<p><input type="file" id="f"><p><a id="d">download</a><script>
 const run = new URLSearchParams(location.search).get('run'), tell = (what, name) => fetch('/say?' + new URLSearchParams({run, what, name: [...name].map((c) => c.codePointAt(0).toString(16)).join(' ')}), {method: 'POST'});
 const f = document.getElementById('f'), d = document.getElementById('d');
@@ -72,6 +73,10 @@ def keys(*steps: str) -> None:
         time.sleep(1.5)
 
 
+def step(text: str) -> None:
+    print(f"{time.time() - BEGAN:6.1f}s {text}", flush=True)
+
+
 def heard(run: str, what: str, seconds: float, name: str | None = None) -> str | None:
     end = time.time() + seconds
     while time.time() < end:
@@ -87,7 +92,12 @@ def picture(label: str) -> None:
     PICTURES += 1
     if PICTURES > int(os.environ.get("PICTURES", "9")):
         return
-    subprocess.run(["screencapture", "-x", "-t", "jpg", "/tmp/shot.jpg"], check=False)
+    try:
+        subprocess.run(["screencapture", "-x", "-t", "jpg", "/tmp/shot.jpg"], check=False, timeout=10)
+    except subprocess.TimeoutExpired:
+        print("   no pictures on this machine", flush=True)
+        PICTURES = 1000
+        return
     subprocess.run(["sips", "-Z", "900", "-s", "formatOptions", "35", "/tmp/shot.jpg", "--out", "/tmp/small.jpg"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     data = pathlib.Path("/tmp/small.jpg")
     if data.exists():
@@ -97,7 +107,8 @@ def picture(label: str) -> None:
 
 def show_page(app: str, run: str) -> bool:
     """The page is open, in front, and gets the keys."""
-    subprocess.run(["open", "-a", app, f"http://127.0.0.1:8123/?run={run}"], check=False)
+    step(f"{run}: open")
+    subprocess.run(["open", "-a", app, f"http://127.0.0.1:8123/?run={run}"], check=False, timeout=60)
     if heard(run, "open", 60) is None:
         print("  ", run, "has not opened", flush=True)
         picture(f"{run}-not-open")
@@ -110,6 +121,7 @@ def show_page(app: str, run: str) -> bool:
         time.sleep(1)
         events('keystroke "x"')
         if heard(run, "key", 3, "x"):
+            step(f"{run}: the page gets the keys")
             return True
     print("  ", run, "gets no keys; in front:", events("name of first process whose frontmost is true"), flush=True)
     picture(f"{run}-no-keys")
@@ -148,18 +160,17 @@ def main() -> int:
     (ROOT / "nfd" / unicodedata.normalize("NFD", NAME)).write_text("text")
     downloads = pathlib.Path.home() / "Downloads"
     downloads.mkdir(exist_ok=True)
-    began = time.time()
     subprocess.run(["defaults", "write", "com.google.Chrome", "DefaultBrowserSettingEnabled", "-bool", "false"], check=False)
     for app in ("Google Chrome", "Safari", "Firefox", "Microsoft Edge"):
         if not pathlib.Path(f"/Applications/{app}.app").exists():
             print("==", app, "is not here", flush=True)
             continue
-        if time.time() - began > 800:
+        if time.time() - BEGAN > 800:
             print("==", app, "no time left", flush=True)
             continue
         if app == "Google Chrome":
             # Without the first-run pages.
-            subprocess.run(["open", "-a", app, "--args", "--no-first-run", "--no-default-browser-check"], check=False)
+            subprocess.run(["open", "-a", app, "--args", "--no-first-run", "--no-default-browser-check"], check=False, timeout=60)
             time.sleep(6)
         for folder in ("nfc", "nfd"):
             choose(app, folder, ROOT / folder)
