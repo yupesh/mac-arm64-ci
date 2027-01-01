@@ -4,6 +4,7 @@ A step that fails prints a small picture of the screen of this machine (base64, 
 """
 import base64
 import http.server
+import json
 import os
 import pathlib
 import shutil
@@ -115,6 +116,10 @@ def start(app: str, url: str) -> None:
     args = ["-profile", profile, "-url", url] if app == "Firefox" else [
         f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", url]
     pathlib.Path(profile).mkdir(exist_ok=True)
+    if app == "Firefox":
+        wishes = {"browser.aboutwelcome.enabled": False, "browser.shell.checkDefaultBrowser": False, "datareporting.policy.dataSubmissionEnabled": False,
+                  "startup.homepage_welcome_url": "", "browser.startup.page": 0, "trailhead.firstrun.didSeeAboutWelcome": True, "termsofuse.bypassNotification": True}
+        pathlib.Path(profile, "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in wishes.items()))
     subprocess.Popen([f"/Applications/{app}.app/Contents/MacOS/{programs[app]}", *args],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -153,7 +158,8 @@ def choose(app: str, label: str, folder: pathlib.Path) -> None:
     # The folder is typed (Latin letters only), the file itself is taken from the panel's own list.
     keys('keystroke "g" using {command down, shift down}', f'keystroke "{folder}/"', "key code 36")
     time.sleep(1.5)
-    keys("key code 125")
+    # The panel shows columns: to the right is the content of the folder, its only file becomes chosen.
+    keys("key code 124")
     if label == "nfc":
         picture(f"{run}-chosen")
     keys("key code 36")
