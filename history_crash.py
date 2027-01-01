@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-RUN = "sse_gzip"  # The workflow takes no script name: "history" for the checks of this file, or the name of another script.
+RUN = "mac_names"  # The workflow takes no script name: "history" for the checks of this file, or the name of another script.
 SEEN: list[tuple[float, str]] = []
 PICTURE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 PAGE = """<!doctype html><title>t</title><body>page<script>
