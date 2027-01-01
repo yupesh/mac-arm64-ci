@@ -1,7 +1,10 @@
 """Which form of a name does a browser on a Mac give to a page: «й» as one code point (NFC) or as two (NFD)?
 A bare page with a file input and a download link, real open panels driven by System Events of this machine. No sign-in, no other site.
+A step that fails prints a small picture of the screen of this machine (base64, between PICTURE lines).
 """
+import base64
 import http.server
+import os
 import pathlib
 import shutil
 import subprocess
@@ -13,12 +16,13 @@ import urllib.parse
 SEEN: list[dict[str, str]] = []
 NAME = unicodedata.normalize("NFC", "Отчёт за май.txt")
 ROOT = pathlib.Path("/tmp/names")
-PAGE = """<!doctype html><meta charset="utf-8"><title>names</title><body style="font: 20px sans-serif"><p>names<p><input type="file" id="f"><p><a id="d">download</a><script>
+PICTURES = 0
+PAGE = """<!doctype html><meta charset="utf-8"><title>names</title><body style="font: 20px sans-serif; height: 90vh"><p>names<p><input type="file" id="f"><p><a id="d">download</a><script>
 const run = new URLSearchParams(location.search).get('run'), tell = (what, name) => fetch('/say?' + new URLSearchParams({run, what, name: [...name].map((c) => c.codePointAt(0).toString(16)).join(' ')}), {method: 'POST'});
 const f = document.getElementById('f'), d = document.getElementById('d');
 d.href = URL.createObjectURL(new Blob(['text'], {type: 'text/plain'})); d.download = NAME;
 f.onchange = () => tell('chosen', f.files[0].name);
-document.onkeydown = (e) => { if (e.key === 'o') f.click(); if (e.key === 'd') { tell('download', d.download); d.click(); } };
+document.onkeydown = (e) => { tell('key', e.key); if (e.key === 'o') f.click(); if (e.key === 'd') d.click(); };
 tell('open', document.hasFocus() ? 'focus' : 'no focus');
 </script></body>"""
 
@@ -48,86 +52,133 @@ def form(name: str) -> str:
     return f"{'NFC' if name == nfc else 'NFD' if name == nfd else 'mixed'} «{nfc}»"
 
 
-def script(text: str) -> str:
-    done = subprocess.run(["osascript", "-e", text], capture_output=True, text=True, check=False, timeout=60)
+def script(text: str, seconds: int = 20) -> str:
+    try:
+        done = subprocess.run(["osascript", "-e", text], capture_output=True, text=True, check=False, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return f"no answer in {seconds} s: {text[:90]}"
     return (done.stdout + done.stderr).strip()
+
+
+def events(step: str) -> str:
+    return script(f'tell application "System Events" to {step}')
 
 
 def keys(*steps: str) -> None:
     for step in steps:
-        answer = script(f'tell application "System Events" to {step}')
+        answer = events(step)
         if answer:
             print("   System Events:", answer[:200], flush=True)
-        time.sleep(1.2)
+        time.sleep(1.5)
 
 
-def heard(run: str, what: str, seconds: float) -> str | None:
+def heard(run: str, what: str, seconds: float, name: str | None = None) -> str | None:
     end = time.time() + seconds
     while time.time() < end:
         for said in SEEN:
-            if said["run"] == run and said["what"] == what:
+            if said["run"] == run and said["what"] == what and name in (None, said["name"]):
                 return said["name"]
         time.sleep(0.3)
     return None
 
 
-def shot(label: str) -> None:
-    subprocess.run(["screencapture", "-x", f"/tmp/shots/{label}.png"], check=False)
+def picture(label: str) -> None:
+    global PICTURES
+    PICTURES += 1
+    if PICTURES > int(os.environ.get("PICTURES", "9")):
+        return
+    subprocess.run(["screencapture", "-x", "-t", "jpg", "/tmp/shot.jpg"], check=False)
+    subprocess.run(["sips", "-Z", "900", "-s", "formatOptions", "35", "/tmp/shot.jpg", "--out", "/tmp/small.jpg"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    data = pathlib.Path("/tmp/small.jpg")
+    if data.exists():
+        print(f"PICTURE {label}\n{base64.b64encode(data.read_bytes()).decode()}\nEND", flush=True)
+        data.unlink()
+
+
+def show_page(app: str, run: str) -> bool:
+    """The page is open, in front, and gets the keys."""
+    subprocess.run(["open", "-a", app, f"http://127.0.0.1:8123/?run={run}"], check=False)
+    if heard(run, "open", 60) is None:
+        print("  ", run, "has not opened", flush=True)
+        picture(f"{run}-not-open")
+        return False
+    time.sleep(3)
+    for spot in ("{500, 560}", "{700, 620}", "{420, 480}"):
+        script(f'tell application "{app}" to activate')
+        time.sleep(1)
+        events(f"click at {spot}")
+        time.sleep(1)
+        events('keystroke "x"')
+        if heard(run, "key", 3, "x"):
+            return True
+    print("  ", run, "gets no keys; in front:", events("name of first process whose frontmost is true"), flush=True)
+    picture(f"{run}-no-keys")
+    return False
 
 
 def choose(app: str, label: str, folder: pathlib.Path) -> None:
     run = f"{app}-{label}".replace(" ", "")
-    script(f'tell application "{app}" to open location "http://127.0.0.1:8123/?run={run}"')
-    opened = heard(run, "open", 40)
-    script(f'tell application "{app}" to activate')
-    time.sleep(2)
+    if not show_page(app, run):
+        return
     keys('keystroke "o"')
     time.sleep(2)
-    shot(f"{run}-panel")
+    if label == "nfc":
+        picture(f"{run}-panel")
     # The folder is typed (Latin letters only), the file itself is taken from the panel's own list.
-    keys('keystroke "g" using {command down, shift down}', f'keystroke "{folder}/"', "key code 36", "key code 125", "key code 36")
-    name = heard(run, "chosen", 15)
-    shot(f"{run}-after")
+    keys('keystroke "g" using {command down, shift down}', f'keystroke "{folder}/"', "key code 36")
+    time.sleep(1.5)
+    keys("key code 125")
+    if label == "nfc":
+        picture(f"{run}-chosen")
+    keys("key code 36")
+    name = heard(run, "chosen", 12)
     stored = [form(p.name) for p in folder.iterdir() if not p.name.startswith(".")]
-    print(f"== {app}, {label}: on the disk {stored}, the page gets {form(name) if name else 'NOTHING'} (page {opened})", flush=True)
+    print(f"== {app}, {label}: on the disk {stored}, the page gets {form(name) if name else 'NOTHING'}", flush=True)
     if not name:
+        picture(f"{run}-nothing")
         keys("key code 53", "key code 53")
 
 
 def main() -> int:
     threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8123), Handler).serve_forever, daemon=True).start()
     shutil.rmtree(ROOT, ignore_errors=True)
-    pathlib.Path("/tmp/shots").mkdir(exist_ok=True)
     (ROOT / "nfc").mkdir(parents=True)
     (ROOT / "nfd").mkdir()
     (ROOT / "nfc" / NAME).write_text("text")
     (ROOT / "nfd" / unicodedata.normalize("NFD", NAME)).write_text("text")
     downloads = pathlib.Path.home() / "Downloads"
-    for app in ("Safari", "Google Chrome", "Firefox", "Microsoft Edge"):
+    downloads.mkdir(exist_ok=True)
+    began = time.time()
+    subprocess.run(["defaults", "write", "com.google.Chrome", "DefaultBrowserSettingEnabled", "-bool", "false"], check=False)
+    for app in ("Google Chrome", "Safari", "Firefox", "Microsoft Edge"):
         if not pathlib.Path(f"/Applications/{app}.app").exists():
             print("==", app, "is not here", flush=True)
             continue
+        if time.time() - began > 800:
+            print("==", app, "no time left", flush=True)
+            continue
+        if app == "Google Chrome":
+            # Without the first-run pages.
+            subprocess.run(["open", "-a", app, "--args", "--no-first-run", "--no-default-browser-check"], check=False)
+            time.sleep(6)
         for folder in ("nfc", "nfd"):
-            try:
-                choose(app, folder, ROOT / folder)
-            except subprocess.TimeoutExpired as error:
-                print("==", app, folder, "no answer:", str(error)[:200], flush=True)
-        before = set(downloads.iterdir()) if downloads.exists() else set()
-        keys('keystroke "d"')
-        time.sleep(3)
-        shot(f"{app.replace(' ', '')}-download")
-        if app == "Safari":
-            print("   the question of Safari:", script('tell application "System Events" to tell process "Safari" to click button "Allow" of sheet 1 of window 1')[:200], flush=True)
+            choose(app, folder, ROOT / folder)
+        before = set(downloads.iterdir())
+        run = f"{app}-download".replace(" ", "")
+        if show_page(app, run):
+            keys('keystroke "d"')
             time.sleep(3)
-        fresh = [p for p in (set(downloads.iterdir()) if downloads.exists() else set()) - before if not p.name.startswith(".")]
+            if app == "Safari":
+                print("   the question of Safari:", events('tell process "Safari" to click button "Allow" of sheet 1 of window 1')[:160], flush=True)
+                time.sleep(3)
+        fresh = [p for p in set(downloads.iterdir()) - before if not p.name.startswith(".")]
         print(f"== {app}, a downloaded file: {[form(p.name) for p in fresh]}", flush=True)
-        if fresh:
+        if not fresh:
+            picture(f"{run}-nothing")
+        else:
             folder = ROOT / f"down-{app.replace(' ', '')}"
             folder.mkdir()
             fresh[0].rename(folder / fresh[0].name)
-            try:
-                choose(app, "downloaded", folder)
-            except subprocess.TimeoutExpired as error:
-                print("==", app, "downloaded, no answer:", str(error)[:200], flush=True)
+            choose(app, "downloaded", folder)
         script(f'tell application "{app}" to quit')
     return 0
