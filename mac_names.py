@@ -1,6 +1,6 @@
 """Which form of a name does a browser on a Mac give to a page: «й» as one code point (NFC) or as two (NFD)?
 A bare page with a file input and a download link, real open panels driven by System Events of this machine. No sign-in, no other site.
-A step that fails prints a small picture of the screen of this machine (base64, between PICTURE lines).
+With PICTURES=<how many> a step that fails prints a small picture of the screen of this machine (base64, between PICTURE lines); a long line of it may cut the log.
 """
 import base64
 import http.server
@@ -91,7 +91,7 @@ def heard(run: str, what: str, seconds: float, name: str | None = None) -> str |
 def picture(label: str) -> None:
     global PICTURES
     PICTURES += 1
-    if PICTURES > int(os.environ.get("PICTURES", "9")):
+    if PICTURES > int(os.environ.get("PICTURES", "0")):
         return
     try:
         subprocess.run(["screencapture", "-x", "-t", "jpg", "/tmp/shot.jpg"], check=False, timeout=10)
